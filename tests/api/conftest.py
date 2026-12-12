@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -95,3 +96,78 @@ def logs() -> Iterator[Callable[[], list[dict[str, Any]]]]:
     finally:
         root.removeHandler(handler)
         root.setLevel(previous_level)
+
+
+# -- suggestions ------------------------------------------------------------------------------------------------
+
+Row = dict[str, str | None] | tuple[str, int, dict[str, str | None]]
+
+
+def add_rows(url: str, tenant: str, dataset: str, rows: list[Row]) -> None:
+    """Insert raw rows: dicts (source_file test.csv, rows numbered from 1) or (source_file, source_row, dict)."""
+    data = []
+    for number, row in enumerate(rows, 1):
+        source_file, source_row, values = row if isinstance(row, tuple) else ("test.csv", number, row)
+        data.append((tenant, dataset, source_file, source_row, Jsonb(values)))
+    with psycopg.connect(url, autocommit=True) as conn, conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO raw_records (tenant_id, dataset, source_file, source_row, row_data)"
+            " VALUES (%s, %s, %s, %s, %s)",
+            data,
+        )
+
+
+@pytest.fixture
+def make_dataset(api_db: str) -> Callable[..., str]:
+    """A new dataset of raw rows under a name no other test uses; returns the name."""
+
+    def make(rows: list[Row], tenant: str = GV) -> str:
+        name = f"t_{uuid.uuid4().hex[:16]}"
+        add_rows(api_db, tenant, name, rows)
+        return name
+
+    return make
+
+
+def col(source: str, meaning: str, typ: str = "text", empty: bool = False, pid: bool = False, **extra: Any) -> dict:
+    """A suggested column, as the public kit writes one."""
+    return {
+        "source_name": source,
+        "meaning": meaning,
+        "type": typ,
+        "can_be_empty": empty,
+        "part_of_id": pid,
+        "confidence": 0.9,
+        **extra,
+    }
+
+
+def suggest(client: TestClient, dataset: str, columns: list[dict], tenant: str = GV) -> dict[str, Any]:
+    response = client.post(
+        f"/v1/tenants/{tenant}/suggestions", json={"dataset": dataset, "columns": columns}, headers=key_headers(tenant)
+    )
+    assert response.status_code == 201, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def approve(
+    client: TestClient, suggestion_id: str, columns: list[dict[str, Any]] | None = None, tenant: str = GV
+) -> Any:
+    """The response of approving, whatever its status."""
+    body: dict[str, Any] = {"approved_by": "tests"}
+    if columns is not None:
+        body["columns"] = columns
+    return client.post(
+        f"/v1/tenants/{tenant}/suggestions/{suggestion_id}/approve", json=body, headers=key_headers(tenant)
+    )
+
+
+def check(result: dict[str, Any], name: str, column: str | None = None) -> dict[str, Any]:
+    found = [c for c in result["checks"] if c["check"] == name and c["column"] == column]
+    assert len(found) == 1, (name, column, result["checks"])
+    return found[0]
+
+
+def failing(result: dict[str, Any]) -> set[tuple[str, str | None]]:
+    return {(c["check"], c["column"]) for c in result["checks"] if not c["passed"]}

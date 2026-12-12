@@ -43,13 +43,10 @@ EXTRA_ROUTES = {
     ("GET", "/healthz"),  # docs/api-notes.md section 7
     ("GET", "/openapi.yaml"),  # section 9
     ("GET", "/docs"),  # section 9
+    ("GET", "/v1/tenants/{tenant}/suggestions/{suggestion_id}/failures"),  # section 2
 }
 # Contract operations later phases add. Delete each line as its route lands; the test then holds the app to it.
 NOT_YET_BUILT = {
-    ("POST", "/v1/tenants/{tenant}/suggestions"),
-    ("GET", "/v1/tenants/{tenant}/suggestions/{suggestion_id}"),
-    ("POST", "/v1/tenants/{tenant}/suggestions/{suggestion_id}/approve"),
-    ("GET", "/v1/tenants/{tenant}/datasets/{dataset}/versions/{version}"),
     ("POST", "/v1/tenants/{tenant}/datasets/{dataset}/builds"),
     ("GET", "/v1/tenants/{tenant}/jobs/{job_id}"),
     ("GET", "/v1/tenants/{tenant}/datasets/{dataset}/rows"),

@@ -1,0 +1,138 @@
+"""GET /suggestions/{id}/failures (additive, docs/api-notes.md section 2): every failing value of one check run.
+
+Ordered by the check's place in the result, then source_file (C collation: "B.csv" sorts before "a.csv"), source_row,
+raw id; filtered by check and column; paged with a cursor that pins the check run.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.domain.cursors import FailuresCursor, RowsCursor, encode_cursor
+from tests.api.conftest import GV, SR, approve, col, key_headers, problem, suggest
+
+ROWS = [
+    ("b.csv", 1, {"Code": "S1", "Marks": "x"}),  # type_cast; and its Code repeats a.csv row 1 (id_unique)
+    ("a.csv", 2, {"Code": "S2", "Marks": "007"}),  # leading_zeros
+    ("B.csv", 1, {"Code": "S3", "Marks": "y"}),  # type_cast
+    ("a.csv", 1, {"Code": "S1", "Marks": "08"}),  # leading_zeros
+]
+DESIGN = [col("Code", "student_id", pid=True), col("Marks", "marks", "integer", empty=True)]
+EVERY_FAILURE = [
+    ("type_cast", "Marks", "B.csv", 1, "y"),
+    ("type_cast", "Marks", "b.csv", 1, "x"),
+    ("leading_zeros", "Marks", "a.csv", 1, "08"),
+    ("leading_zeros", "Marks", "a.csv", 2, "007"),
+    ("id_unique", None, "b.csv", 1, '["S1"]'),
+]
+
+
+@pytest.fixture
+def suggestion(client: TestClient, make_dataset: Callable[..., str]) -> str:
+    result = suggest(client, make_dataset(ROWS), DESIGN)
+    assert result["decision"] == "needs_review"
+    return str(result["suggestion_id"])
+
+
+def page(client: TestClient, suggestion_id: str, tenant: str = GV, **params: Any) -> Any:
+    return client.get(
+        f"/v1/tenants/{tenant}/suggestions/{suggestion_id}/failures", params=params, headers=key_headers(tenant)
+    )
+
+
+def items(body: dict[str, Any]) -> list[tuple[Any, ...]]:
+    return [(i["check"], i["column"], i["source_file"], i["source_row"], i["value"]) for i in body["items"]]
+
+
+def every_page(client: TestClient, suggestion_id: str, **params: Any) -> list[dict[str, Any]]:
+    pages, cursor = [], None
+    while True:
+        response = page(client, suggestion_id, **params, **({"cursor": cursor} if cursor else {}))
+        assert response.status_code == 200, response.text
+        pages.append(response.json())
+        cursor = pages[-1]["next_cursor"]
+        if cursor is None:
+            return pages
+
+
+def test_every_failing_value_in_order(client: TestClient, suggestion: str) -> None:
+    body = page(client, suggestion).json()
+
+    assert (body["suggestion_id"], body["run"], body["next_cursor"]) == (suggestion, 1, None)
+    assert items(body) == EVERY_FAILURE
+    assert all(item.keys() == {"check", "column", "source_file", "source_row", "value"} for item in body["items"])
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"check": "type_cast"}, EVERY_FAILURE[:2]),
+        ({"column": "Marks"}, EVERY_FAILURE[:4]),
+        ({"check": "leading_zeros", "column": "Marks"}, EVERY_FAILURE[2:4]),
+        ({"check": "id_unique", "column": "Marks"}, []),
+        ({"check": "not_empty"}, []),
+        ({"column": "Nope"}, []),
+    ],
+    ids=["check", "column", "check and column", "a table check has no column", "a passing check", "unknown column"],
+)
+def test_filters(client: TestClient, suggestion: str, params: dict[str, str], expected: list[tuple[Any, ...]]) -> None:
+    assert items(page(client, suggestion, **params).json()) == expected
+
+
+@pytest.mark.parametrize("limit", [1, 2, 4, 5], ids=lambda n: f"limit {n}")
+def test_pages_join_up_to_the_whole_list(client: TestClient, suggestion: str, limit: int) -> None:
+    pages = every_page(client, suggestion, limit=limit)
+
+    assert [len(p["items"]) for p in pages] == [len(EVERY_FAILURE[i : i + limit]) for i in range(0, 5, limit)]
+    assert [item for p in pages for item in items(p)] == EVERY_FAILURE
+
+
+def test_paging_keeps_the_filter(client: TestClient, suggestion: str) -> None:
+    pages = every_page(client, suggestion, check="leading_zeros", limit=1)
+
+    assert [items(p) for p in pages] == [[EVERY_FAILURE[2]], [EVERY_FAILURE[3]]]
+
+
+def test_a_cursor_pins_its_check_run(client: TestClient, make_dataset: Callable[..., str]) -> None:
+    """Runs are append-only: after an approval (run 2), a cursor from run 1 still pages run 1 to its end."""
+    rows = [{"Code": f"S{i}", "Marks": "x" if i % 2 else "007"} for i in range(1, 5)]
+    suggestion_id = suggest(client, make_dataset(rows), DESIGN)["suggestion_id"]
+    first = page(client, suggestion_id, limit=2).json()
+    assert (first["run"], len(first["items"])) == (1, 2)
+
+    done = approve(client, suggestion_id, [{"source_name": "Marks", "type": "text"}])
+    assert done.status_code == 200, done.text
+
+    rest = page(client, suggestion_id, limit=10, cursor=first["next_cursor"]).json()
+    assert (rest["run"], len(rest["items"]), rest["next_cursor"]) == (1, 2, None)
+    latest = page(client, suggestion_id).json()
+    assert (latest["run"], latest["items"]) == (2, [])  # Marks is text now: nothing fails
+
+
+BAD_REQUESTS: dict[str, tuple[dict[str, Any], str]] = {
+    "an unknown check": ({"check": "spelling"}, "invalid_request"),
+    "limit 0": ({"limit": 0}, "invalid_request"),
+    "limit 1001": ({"limit": 1001}, "invalid_request"),
+    "a column with NUL": ({"column": "Ma\x00rks"}, "invalid_request"),
+    "a garbage cursor": ({"cursor": "not-a-cursor"}, "invalid_cursor"),
+    "a /rows cursor": ({"cursor": encode_cursor(RowsCursor(1, "a.csv", 1, 1))}, "invalid_cursor"),
+    "a cursor for a run that doesn't exist": (
+        {"cursor": encode_cursor(FailuresCursor(2, 0, "a.csv", 1, 1))},
+        "invalid_cursor",
+    ),
+}
+
+
+@pytest.mark.parametrize(("params", "code"), BAD_REQUESTS.values(), ids=BAD_REQUESTS.keys())
+def test_a_bad_request_is_422(client: TestClient, suggestion: str, params: dict[str, Any], code: str) -> None:
+    problem(page(client, suggestion, **params), 422, code)
+
+
+def test_an_unknown_or_another_groups_suggestion_is_404(client: TestClient, suggestion: str) -> None:
+    problem(page(client, "00000000-0000-0000-0000-000000000000"), 404, "not_found")
+    problem(page(client, "not-a-uuid"), 404, "not_found")
+    problem(page(client, suggestion, tenant=SR), 404, "not_found")

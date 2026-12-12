@@ -1,13 +1,28 @@
-"""Response and request models, mirroring openapi.yaml. They grow with each endpoint."""
+"""Response models, mirroring openapi.yaml. They grow with each endpoint.
+
+A response is serialized through its model, which emits exactly the fields declared here, so a body can't carry a key
+the contract doesn't define (the exact-shape rule). tests/api checks every response against openapi.yaml as well.
+"""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
 ChangeType = Literal["first_version", "column_added", "column_removed", "column_renamed", "type_widened", "other"]
+CheckName = Literal[
+    "column_exists",
+    "type_cast",
+    "leading_zeros",
+    "date_ambiguous",
+    "not_empty",
+    "id_present",
+    "id_not_empty",
+    "id_unique",
+]
+DecisionName = Literal["approved", "needs_review", "rejected"]
 
 
 class Health(BaseModel):
@@ -23,3 +38,64 @@ class VersionSummary(BaseModel):
 class VersionList(BaseModel):
     dataset: str
     versions: list[VersionSummary]
+
+
+class VersionDetail(BaseModel):
+    """openapi.yaml VersionDetail, plus `changes`: what the version changed, in words (an additive field)."""
+
+    dataset: str
+    version: int
+    change_type: ChangeType
+    columns: list[dict[str, Any]]  # openapi.yaml Column objects, made by app.domain.design.column_json
+    created_at: datetime
+    changes: str | None
+
+
+class SampleRow(BaseModel):
+    """One of a check's sample_rows: where the row came from, and nothing else (never the raw id)."""
+
+    source_file: str
+    source_row: int
+
+
+class CheckResultOut(BaseModel):
+    """openapi.yaml CheckResult: exactly these seven fields."""
+
+    check: CheckName
+    column: str | None
+    passed: bool
+    checked: int
+    failed: int
+    failure_rate: float
+    sample_rows: list[SampleRow]
+
+
+class SuggestionResult(BaseModel):
+    """openapi.yaml SuggestionResult."""
+
+    suggestion_id: str
+    dataset: str
+    decision: DecisionName
+    version: int | None
+    change_type: ChangeType | None
+    checks: list[CheckResultOut]
+
+
+class FailureItem(BaseModel):
+    """One failing value. `value` is the raw value as received, or null when the row has none; for id_not_empty and
+    id_unique it is the row's ID values as a JSON array."""
+
+    check: CheckName
+    column: str | None
+    source_file: str
+    source_row: int
+    value: str | None
+
+
+class FailuresPage(BaseModel):
+    """GET .../suggestions/{id}/failures: a page of one check run's failing values (an additive endpoint)."""
+
+    suggestion_id: str
+    run: int
+    items: list[FailureItem]
+    next_cursor: str | None

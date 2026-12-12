@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
 import psycopg
@@ -19,10 +20,15 @@ def test_unknown_dataset_is_404(client: TestClient) -> None:
     assert "no_such_dataset" in body["detail"]
 
 
-def test_a_dataset_with_raw_rows_but_no_versions_lists_nothing(client: TestClient) -> None:
-    response = client.get(versions_url(GV, "students"), headers=key_headers(GV))
+def test_a_dataset_with_raw_rows_but_no_versions_lists_nothing(
+    client: TestClient, make_dataset: Callable[..., str]
+) -> None:
+    dataset = make_dataset([{"Code": "A1"}])
+
+    response = client.get(versions_url(GV, dataset), headers=key_headers(GV))
+
     assert response.status_code == 200
-    assert response.json() == {"dataset": "students", "versions": []}
+    assert response.json() == {"dataset": dataset, "versions": []}
 
 
 def test_each_group_sees_only_its_own_datasets(client: TestClient) -> None:
@@ -58,11 +64,17 @@ def test_list_is_oldest_first_and_kept_without_raw_rows(client: TestClient, api_
     problem(client.get(versions_url(SR, "archived_marks"), headers=key_headers(SR)), 404, "not_found")
 
 
-def test_a_hostile_dataset_name_is_only_a_value(client: TestClient, api_db: str) -> None:
-    hostile = "students'; DROP TABLE raw_records; --"
-    problem(client.get(versions_url(GV, hostile), headers=key_headers(GV)), 404, "not_found")
-
-    with psycopg.connect(api_db, autocommit=True) as conn:
+def raw_count(url: str) -> int:
+    with psycopg.connect(url, autocommit=True) as conn:
         row = conn.execute("SELECT count(*) FROM raw_records").fetchone()
     assert row is not None
-    assert row[0] == 3
+    return int(row[0])
+
+
+def test_a_hostile_dataset_name_is_only_a_value(client: TestClient, api_db: str) -> None:
+    hostile = "students'; DROP TABLE raw_records; --"
+    before = raw_count(api_db)
+
+    problem(client.get(versions_url(GV, hostile), headers=key_headers(GV)), 404, "not_found")
+
+    assert raw_count(api_db) == before > 0

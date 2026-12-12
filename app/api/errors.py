@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, Response
 
+from app.domain.design import InvalidDesign
 from app.logging import request_id_var
 
 PROBLEM_TYPE_BASE = "https://schoolsync.dev/problems/"
@@ -85,6 +86,29 @@ def unauthorized() -> Problem:
 def not_found(detail: str = "Nothing exists at this path. Check the path against the API reference.") -> Problem:
     """A 404. With the default detail it is the same body whatever was missing (another tenant's path included)."""
     return Problem(404, "not_found", "Not found", detail)
+
+
+def invalid_design(error: InvalidDesign, code: str, what: str) -> Problem:
+    """A 422 listing every rule the body breaks, each as {path, message}, the shape FastAPI's own 422s use."""
+    errors = [{"path": _field_path(("body", *item.path)), "message": item.message} for item in error.errors]
+    rules = "a rule" if len(errors) == 1 else f"{len(errors)} rules"
+    return Problem(
+        422,
+        code,
+        f"Invalid {what}",
+        f"The {what} breaks {rules}. Fix the fields listed in errors and send it again.",
+        extra={"errors": errors},
+    )
+
+
+def invalid_cursor(reason: str) -> Problem:
+    return Problem(
+        422,
+        "invalid_cursor",
+        "Invalid cursor",
+        f"The cursor can't be used here ({reason}). Send the next_cursor of the previous page unchanged, "
+        "or leave cursor out to start from the first page.",
+    )
 
 
 def internal_error() -> Problem:
