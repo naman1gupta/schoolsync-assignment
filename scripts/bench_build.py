@@ -85,9 +85,20 @@ def _run(http: httpx.Client, conn: psycopg.Connection, suggestion: dict[str, Any
     build_s = time.perf_counter() - started
     if job["status"] != "succeeded":
         raise SystemExit(f"bench: the build failed: {job['error']}")
-    row = conn.execute("SELECT timings FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
-    timings: dict[str, float] = row[0] if row and row[0] else {}
-    return {"check_s": check_s, "build_s": build_s, "job": job, "timings": timings}
+    return {"check_s": check_s, "build_s": build_s, "job": job, "timings": _final_timings(conn, job_id)}
+
+
+def _final_timings(conn: psycopg.Connection, job_id: str, wait_s: float = 5.0) -> dict[str, float]:
+    """The job's step timings once they include the swap and the total. The job is marked succeeded inside the swap's
+    transaction, and those two are recorded just after it commits, so a client that polls fast can see `succeeded`
+    first; reading at once would show a total of 0."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        row = conn.execute("SELECT timings FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
+        timings: dict[str, float] = row[0] if row and row[0] else {}
+        if "total" in timings or time.monotonic() > deadline:
+            return timings
+        time.sleep(0.02)
 
 
 def service_url(environ: Mapping[str, str], dotenv_path: Path = DOTENV) -> str:
