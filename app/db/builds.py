@@ -28,6 +28,7 @@ import psycopg
 from psycopg import sql
 
 from app.db.sqlcast import SQL_TYPES, Params, cast_query
+from app.domain.casting import ColumnType
 from app.domain.design import Column
 
 SCHEMA: Final = "clean"
@@ -116,6 +117,8 @@ def read_rows(
         params=params,
     )
     insert = sql.SQL("INSERT INTO build_rows {query}").format(query=query)
+    # Memoize over the LATERAL stages never hits (every row's values differ) and costs ~15% here (app/db/sqlcast.py).
+    conn.execute("SELECT set_config('enable_memoize', 'off', true)")
     conn.execute(insert, params)
     row = conn.execute("SELECT count(*), max(raw_id) FROM build_rows").fetchone()
     if row is None:
@@ -160,7 +163,13 @@ def find_rejections(conn: psycopg.Connection, columns: Sequence[Column]) -> None
     ).format(items=sql.SQL(", ").join(items), bad=_bad(columns))
     conn.execute(bad_values, params)
 
-    id_values = [sql.SQL("b.{}").format(sql.Identifier(f"value_{i}")) for i, c in enumerate(columns) if c.part_of_id]
+    # Partitioning needs only equality. For text, equality under the database's (deterministic) collation is byte
+    # equality, so COLLATE "C" gives the same groups and sorts several times faster than en_US.
+    id_values = [
+        sql.SQL('b.{} COLLATE "C"' if c.type is ColumnType.TEXT else "b.{}").format(sql.Identifier(f"value_{i}"))
+        for i, c in enumerate(columns)
+        if c.part_of_id
+    ]
     if not id_values:
         return
     duplicates = sql.SQL(

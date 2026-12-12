@@ -20,8 +20,9 @@ Composed with psycopg.sql only. Every value (each key, the trim set, empty_value
 and month lists) is a named placeholder whose value goes into the caller's Params; only the shape of the SQL is code.
 
 Speed: PostgreSQL does not share common subexpressions, so an expression used three times is computed three times. The
-raw text, the trimmed text, a date's regexp_match and the typed value are each computed once per row, in a LATERAL
-subquery with OFFSET 0 (which keeps the planner from inlining it back into every place it is used).
+raw text, the trimmed text and the typed value are each computed once per row, in a LATERAL subquery with OFFSET 0
+(which keeps the planner from inlining it back into every place it is used). The planner likes to put a Memoize node
+over such a subquery; every row is different, so it only costs time, and the build turns it off (enable_memoize).
 """
 
 from __future__ import annotations
@@ -129,25 +130,36 @@ def _boolean(t: sql.Composable, rule: Rule, params: Params) -> sql.Composable:
     )
 
 
-def _date(match: sql.Composable, rule: Rule, month_is_a_name: bool, params: Params) -> sql.Composable:
-    """casting._date_rule over regexp_match's groups, placed by rule.parts. A month name counts as its number (Jan is
-    1). make_date_or_null gives NULL for a day that doesn't exist; a NULL match (no match) gives NULL."""
+def date_spans(date_format: str) -> dict[DatePart, tuple[int, int]]:
+    """Where each part of a date sits (1-based start, length) in a value that matched the format's pattern. Every date
+    pattern is fixed-width (a 2-digit day and month, a 3-letter month name, a 4-digit year: casting._DAY, _MONTH,
+    _MONTH_NAME, _YEAR), so a part's place in the format string is its place in the value. tests/db/test_sqlcast.py
+    proves the result equals the Python cast, which reads the regex's groups."""
+    tokens: dict[DatePart, str] = {"day": "DD", "month": "Mon" if "Mon" in date_format else "MM", "year": "YYYY"}
+    return {part: (date_format.index(token) + 1, len(token)) for part, token in tokens.items()}
 
-    def group(part: DatePart) -> sql.Composable:
-        return sql.SQL("({match})[{index}::integer]").format(
-            match=match, index=params.add("group", rule.parts.index(part) + 1)
+
+def _date(t: sql.Composable, rule: Rule, date_format: str, params: Params) -> sql.Composable:
+    """casting._date_rule: the pattern, then the parts read by position (date_spans). A month name counts as its
+    number (Jan is 1). make_date_or_null gives NULL for a day that doesn't exist. Testing with ~ and cutting with
+    substr is about twice as fast as regexp_match, which builds an array per value."""
+    spans = date_spans(date_format)
+
+    def part(name: DatePart) -> sql.Composable:
+        start, length = spans[name]
+        return sql.SQL("substr({t}, {start}, {length})").format(
+            t=t, start=params.add("start", start), length=params.add("length", length)
         )
 
-    month = group("month")
-    if month_is_a_name:  # DD-Mon-YYYY
-        month_number: sql.Composable = sql.SQL("array_position({months}::text[], {name})").format(
-            months=params.constant("months", list(MONTHS)), name=_ascii_lower(month, params)
+    if spans["month"][1] == 3:  # DD-Mon-YYYY
+        month: sql.Composable = sql.SQL("array_position({months}::text[], {name})").format(
+            months=params.constant("months", list(MONTHS)), name=_ascii_lower(part("month"), params)
         )
     else:
-        month_number = sql.SQL("{month}::integer").format(month=month)
-    return sql.SQL("make_date_or_null({year}::integer, {month}, {day}::integer)").format(
-        year=group("year"), month=month_number, day=group("day")
-    )
+        month = sql.SQL("{month}::integer").format(month=part("month"))
+    return sql.SQL(
+        "CASE WHEN {t} ~ {pattern} THEN make_date_or_null({year}::integer, {month}, {day}::integer) END"
+    ).format(t=t, pattern=params.add("pattern", rule.pattern), year=part("year"), month=month, day=part("day"))
 
 
 def cast_query(
@@ -167,7 +179,7 @@ def cast_query(
     """
     if len(raws) != len(columns):
         raise ValueError("one raw expression per column")
-    raw_list, trimmed_list, match_list, value_list, outputs = [], [], [], [], []
+    raw_list, trimmed_list, value_list, outputs = [], [], [], []
     for i, (column, raw) in enumerate(zip(columns, raws, strict=True)):
         raw_list.append(sql.SQL("{raw} AS {name}").format(raw=raw, name=sql.Identifier(f"raw_{i}")))
         raw_ref = sql.SQL("x.{}").format(sql.Identifier(f"raw_{i}"))
@@ -187,13 +199,9 @@ def cast_query(
         elif column.type is ColumnType.BOOLEAN:
             value = _boolean(t, rule, params)
         else:
-            match_list.append(
-                sql.SQL("regexp_match({t}, {pattern}) AS {name}").format(
-                    t=t, pattern=params.add("pattern", rule.pattern), name=sql.Identifier(f"m_{i}")
-                )
-            )
-            month_is_a_name = column.format is not None and "Mon" in column.format
-            value = _date(sql.SQL("m.{}").format(sql.Identifier(f"m_{i}")), rule, month_is_a_name, params)
+            if column.format is None:
+                raise ValueError("a date column needs a format")
+            value = _date(t, rule, column.format, params)
         value_list.append(sql.SQL("{value} AS {name}").format(value=value, name=sql.Identifier(f"v_{i}")))
 
         v = sql.SQL("z.{}").format(sql.Identifier(f"v_{i}"))
@@ -224,12 +232,11 @@ def cast_query(
         )
 
     select_list = sql.SQL(", ").join([keep, *outputs]) if outputs else keep
-    return sql.SQL("SELECT {select} FROM {source}{x}{y}{m}{z} WHERE {where}").format(
+    return sql.SQL("SELECT {select} FROM {source}{x}{y}{z} WHERE {where}").format(
         select=select_list,
         source=source,
         x=stage(raw_list, "x"),
         y=stage(trimmed_list, "y"),
-        m=stage(match_list, "m"),
         z=stage(value_list, "z"),
         where=where,
     )
