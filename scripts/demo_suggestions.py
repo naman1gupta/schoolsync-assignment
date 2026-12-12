@@ -16,8 +16,14 @@ Term 2: it loads the term 2 seed and sends the four term 2 suggestions. Those th
 it are approved; Sunrise attendance, whose ID without Att_Date repeats, is refused as written and approved with
 Att_Date back in the ID. Then it builds every resulting version and runs the joins again.
 
+Bonus, on green_valley after term 2: exam_marks v1 is activated (its term 1 build no longer matches the raw rows, so
+it is built again first), then v2 (Marks integer -> decimal) succeeds because the totals over the rows both load are
+equal; a version that swaps the meanings of Marks and Max_Marks (approved by a person as `other`) is refused, naming
+both sums; two rollbacks walk back down the stack, the second refused. Then attendance with Date as text loads all
+250,000 rows, and activating the version with Date as a date is refused, listing 10 of the 125 rows it would drop.
+
 Every trap gets one line on why it matters. The run is written to docs/demo-output.md: one table per term, the joins,
-and the timings.
+the bonus, and the timings.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, NoReturn
 from urllib.parse import urlsplit, urlunsplit
@@ -206,6 +213,49 @@ class Api:
             raise RunnerError(f"the build of {self.tenant} {dataset} v{version} failed: {job['error']}")
         return job, time.perf_counter() - started
 
+    def act(self, dataset: str, version: int, action: str, status: int) -> tuple[dict[str, Any], float]:
+        """POST .../versions/{version}/activate or /rollback, which must answer `status`; the body and the seconds."""
+        started = time.perf_counter()
+        response = self.http.post(f"/datasets/{dataset}/versions/{version}/{action}")
+        if response.status_code != status:
+            raise RunnerError(f"{action} {self.tenant} {dataset} v{version}: {response.status_code} {response.text}")
+        body: dict[str, Any] = response.json()
+        return body, time.perf_counter() - started
+
+    def readers_see(self, dataset: str) -> int:
+        """The version GET /rows reads when the client names none."""
+        response = self.http.get(f"/datasets/{dataset}/rows", params={"limit": 1})
+        if response.status_code != 200:
+            raise RunnerError(f"reading {self.tenant} {dataset}: {response.status_code} {response.text}")
+        return int(response.json()["version"])
+
+    def rows(self, dataset: str, version: int) -> dict[tuple[str, int], dict[str, Any]]:
+        """Every row of a version, page by page, keyed by (source_file, source_row)."""
+        found: dict[tuple[str, int], dict[str, Any]] = {}
+        params: dict[str, Any] = {"version": version, "limit": 1000}
+        while True:
+            response = self.http.get(f"/datasets/{dataset}/rows", params=params)
+            if response.status_code != 200:
+                raise RunnerError(f"reading {self.tenant} {dataset} v{version}: {response.status_code}")
+            page = response.json()
+            found.update({(row["source_file"], row["source_row"]): row for row in page["rows"]})
+            if page["next_cursor"] is None:
+                return found
+            params["cursor"] = page["next_cursor"]
+
+    def approved_version(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Suggest, approve as written when a person is needed; the suggestion's result and the saved version."""
+        response = self.post("/suggestions", body)
+        if response.status_code != 201:
+            raise RunnerError(f"suggesting {self.tenant} {body['dataset']}: {response.status_code} {response.text}")
+        result: dict[str, Any] = response.json()
+        if result["decision"] == "approved":
+            return result, int(result["version"])
+        approved = self.post(f"/suggestions/{result['suggestion_id']}/approve", {"approved_by": APPROVER})
+        if approved.status_code != 200:
+            raise RunnerError(f"approving {self.tenant} {body['dataset']}: {approved.status_code} {approved.text}")
+        return result, int(approved.json()["version"])
+
 
 # -- one suggestion's story -------------------------------------------------------------------------------------
 
@@ -314,6 +364,8 @@ def print_story(story: Story) -> None:
 class Run:
     stories: list[Story] = field(default_factory=list)
     joins: list[tuple[int, str, str, str, dict[str, Any]]] = field(default_factory=list)
+    bonus: list[tuple[str, str, str, str]] = field(default_factory=list)  # step, answer, readers then see, why
+    evidence: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
 
     @contextmanager
@@ -366,6 +418,179 @@ def term(run: Run, apis: dict[str, Api], number: int, stems: list[str]) -> None:
             )
             print(f"    why it matters: {JOIN_WHY[tenant]}")
     run.stories += stories
+
+
+# -- bonus: activate and roll back ------------------------------------------------------------------------------
+
+BONUS_TENANT: Final = "green_valley"
+
+
+def build_record(url: str, dataset: str, version: int) -> tuple[int, str]:
+    """How many build jobs a version has had, and its live build as received / loaded / rejected (read from the demo
+    database: the API has no list of jobs)."""
+    key = (BONUS_TENANT, dataset, version)
+    with psycopg.connect(url) as conn:
+        jobs = conn.execute(
+            "SELECT count(*) FROM jobs j JOIN datasets d USING (dataset_id)"
+            " WHERE d.tenant_id = %s AND d.name = %s AND j.version = %s",
+            key,
+        ).fetchone()
+        live = conn.execute(
+            "SELECT rows_received, rows_loaded, rows_rejected FROM clean_tables c JOIN datasets d USING (dataset_id)"
+            " WHERE d.tenant_id = %s AND d.name = %s AND c.version = %s",
+            key,
+        ).fetchone()
+    counts = f"{live[0]:,} / {live[1]:,} / {live[2]:,}" if live else "not built"
+    return (int(jobs[0]) if jobs else 0), counts
+
+
+def version_of(run: Run, term_number: int, dataset: str) -> int:
+    for story in run.stories:
+        if (story.term, story.tenant, story.dataset) == (term_number, BONUS_TENANT, dataset) and story.version:
+            return story.version
+    raise RunnerError(f"no term {term_number} version of {BONUS_TENANT} {dataset}")
+
+
+def say(run: Run, step: str, answer: str, readers: int, why: str) -> None:
+    run.bonus.append((step, answer, f"v{readers}", why))
+    print(f"  {step}: {answer}; readers now see v{readers}")
+    print(f"    {why}")
+
+
+def exact_sum(rows: dict[tuple[str, int], dict[str, Any]], keys: set[tuple[str, int]], meaning: str) -> Decimal:
+    return sum((Decimal(str(rows[k][meaning])) for k in keys if rows[k][meaning] is not None), Decimal(0))
+
+
+def bonus_exam_marks(run: Run, gv: Api, url: str) -> None:
+    dataset = "exam_marks"
+    v1, v2 = version_of(run, 1, dataset), version_of(run, 2, dataset)
+    print(
+        f"\n{BONUS_TENANT} / {dataset}: nothing active yet, so readers see the highest built version, "
+        f"v{gv.readers_see(dataset)}"
+    )
+
+    jobs_before, _ = build_record(url, dataset, v1)
+    body, seconds = gv.act(dataset, v1, "activate", 200)
+    jobs_after, counts = build_record(url, dataset, v1)
+    rebuilt = (
+        f"its term 1 build no longer matched the raw rows after the term 2 load, so it was built again first "
+        f"({counts} received / loaded / rejected)"
+        if jobs_after > jobs_before
+        else "its build still matched the raw rows"
+    )
+    say(
+        run,
+        f"activate v{v1} (Marks integer)",
+        f"200, active_version {body['active_version']} in {seconds:.1f} s",
+        gv.readers_see(dataset),
+        f"First activation: nothing active to compare with; {rebuilt}.",
+    )
+
+    body, seconds = gv.act(dataset, v2, "activate", 200)
+    old, new = gv.rows(dataset, v1), gv.rows(dataset, v2)
+    both = old.keys() & new.keys()
+    sums = ", ".join(
+        f"{meaning} {exact_sum(old, both, meaning):,} in v{v1} and {exact_sum(new, both, meaning):,} in v{v2}"
+        for meaning in ("marks", "max_marks")
+    )
+    say(
+        run,
+        f"activate v{v2} (Marks integer -> decimal, type_widened)",
+        f"200, active_version {body['active_version']} in {seconds:.1f} s",
+        gv.readers_see(dataset),
+        f"No row v{v1} loads is lost ({len(old.keys() - new.keys())} rejected by v{v2}). Over the {len(both):,} rows "
+        f"both load: {sums}. The {len(new.keys() - old.keys()):,} rows only v{v2} loads (half marks v{v1} rejects) "
+        "are not compared.",
+    )
+
+    swapped = json.loads((ROOT / "suggestions" / "term_2" / "green_valley_exam_marks.json").read_text("utf-8"))
+    flip = {"marks": "max_marks", "max_marks": "marks"}
+    for column in swapped["columns"]:
+        column["meaning"] = flip.get(column["meaning"], column["meaning"])
+    result, v3 = gv.approved_version(swapped)
+    problem, _ = gv.act(dataset, v3, "activate", 409)
+    code = problem["type"].rsplit("/", 1)[-1]
+    totals = "; ".join(f"{t['column']} {t['active_sum']} -> {t['new_sum']}" for t in problem["totals"])
+    say(
+        run,
+        f"activate v{v3} (Marks and Max_Marks meanings swapped; {result['decision']}, change "
+        f"{result['change_type']}, approved by a person)",
+        f"409 {code}",
+        gv.readers_see(dataset),
+        f"Over the {problem['rows_compared']:,} rows both load the sums change: {totals}.",
+    )
+    run.evidence.append(f"**activate v{v3} of {dataset}, refused ({code}).** Detail: {problem['detail']}")
+    for t in problem["totals"]:
+        students = ", ".join(f"{s['student_id']} {s['active_total']} -> {s['new_total']}" for s in t["students"][:3])
+        line = (
+            f"{t['column']}: {t['active_sum']} -> {t['new_sum']}; {t['students_changed']:,} students' totals "
+            f"change, e.g. {students}"
+        )
+        run.evidence.append(f"- {line}")
+        print(f"      {line}")
+
+    body, _ = gv.act(dataset, v2, "rollback", 200)
+    say(
+        run,
+        f"roll back v{v2}",
+        f"200, active_version {body['active_version']}",
+        gv.readers_see(dataset),
+        f"Pops v{v2} off the stack: readers return to v{v1}, the version active before it.",
+    )
+    problem, _ = gv.act(dataset, v1, "rollback", 409)
+    say(
+        run, f"roll back v{v1}", f"409 {problem['type'].rsplit('/', 1)[-1]}", gv.readers_see(dataset), problem["detail"]
+    )
+
+
+def bonus_attendance(run: Run, gv: Api, url: str) -> None:
+    dataset = "attendance"
+    dated = version_of(run, 1, dataset)
+    design = json.loads((ROOT / "suggestions" / "term_1" / "green_valley_attendance.json").read_text("utf-8"))
+    for column in design["columns"]:
+        if column["source_name"] == "Date":
+            column["type"] = "text"
+            column.pop("format", None)
+    result, text = gv.approved_version(design)
+    print(
+        f"\n{BONUS_TENANT} / {dataset}: Date as text is v{text} ({result['decision']}, change "
+        f"{result['change_type']}, approved by a person)"
+    )
+
+    body, seconds = gv.act(dataset, text, "activate", 200)
+    _, counts = build_record(url, dataset, text)
+    say(
+        run,
+        f"activate v{text} (Date as text)",
+        f"200, active_version {body['active_version']} in {seconds:.1f} s",
+        gv.readers_see(dataset),
+        f"First activation of {dataset}: built on the way ({counts} received / loaded / "
+        "rejected): as text, every Date loads.",
+    )
+
+    _, dated_counts = build_record(url, dataset, dated)
+    problem, _ = gv.act(dataset, dated, "activate", 409)
+    code = problem["type"].rsplit("/", 1)[-1]
+    say(
+        run,
+        f"activate v{dated} (Date as a date, DD/MM/YYYY; build {dated_counts})",
+        f"409 {code}",
+        gv.readers_see(dataset),
+        f"v{dated} would drop {problem['rows_lost']:,} rows v{text} loads; the problem "
+        f"lists {len(problem['rows'])} of them.",
+    )
+    run.evidence.append(f"**activate v{dated} of {dataset}, refused ({code}).** Detail: {problem['detail']}")
+    for row in problem["rows"]:
+        line = f"{row['source_file']} row {row['source_row']}: {row['column']} {row['reason']}"
+        run.evidence.append(f"- {line}")
+        print(f"      {line}")
+
+
+def bonus(run: Run, gv: Api, url: str) -> None:
+    print("\n=== Bonus: activate and roll back without downtime ===")
+    with run.timed("bonus: activate and roll back"):
+        bonus_exam_marks(run, gv, url)
+        bonus_attendance(run, gv, url)
 
 
 # -- docs/demo-output.md ----------------------------------------------------------------------------------------
@@ -422,6 +647,21 @@ def write_report(run: Run, path: Path) -> None:
             f"{r['kind']} | {str(r['double_counts']).lower()} | **{r['decision']}** |"
         )
     out += ["", *[f"- **{tenant}.** {why}" for tenant, why in JOIN_WHY.items()]]
+    out += [
+        "",
+        f"## Bonus: activate and roll back ({BONUS_TENANT}, after term 2)",
+        "",
+        "Readers that name no version read the active one (the highest built one while nothing is active). The",
+        "build runs before the switch, outside the dataset lock; the switch is one short transaction.",
+        "",
+        "| Step | Answer | Readers then see | Why |",
+        "| --- | --- | --- | --- |",
+        *[f"| {cell(step)} | {cell(answer)} | {readers} | {cell(why)} |" for step, answer, readers, why in run.bonus],
+        "",
+        "The evidence each refusal carries in its problem body:",
+    ]
+    for line in run.evidence:
+        out += [line] if line.startswith("- ") else ["", line, ""]
     out += ["", "## Timings", "", "| Step | Seconds |", "| --- | --- |"]
     out += [f"| {step} | {seconds:.1f} |" for step, seconds in run.timings.items()]
     slowest = max(run.stories, key=lambda s: s.build_s)
@@ -466,6 +706,7 @@ def main() -> int:
                 with run.timed("setup: load term 2"):
                     testdb.load_seed(demo_url, term=2)
                 term(run, apis, 2, TERM2)
+                bonus(run, apis[BONUS_TENANT], demo_url)
         run.timings["total, including creating and dropping the database"] = time.perf_counter() - started
     except (RunnerError, httpx.HTTPError, psycopg.Error) as error:
         print(f"demo: {error}", file=sys.stderr)
