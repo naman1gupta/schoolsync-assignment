@@ -328,6 +328,42 @@ def validate_columns(columns: Sequence[Column]) -> list[DesignError]:
     return errors + _cross_check(enumerate(columns))
 
 
+def column_json(column: Column, *, design_only: bool = False) -> dict[str, object]:
+    """The column as an openapi.yaml Column object: format only when it has one (the contract's format is a string,
+    never null), empty_values always (its default is []), and confidence when known.
+
+    design_only gives the column as a saved version shows it: only what the design hash covers (A9), so no
+    confidence, and a format only on a date column. A suggestion keeps everything the client sent: an approval may
+    later make that column a date and rely on its format."""
+    data: dict[str, object] = {
+        "source_name": column.source_name,
+        "meaning": column.meaning.value,
+        "type": column.type.value,
+        "can_be_empty": column.can_be_empty,
+        "part_of_id": column.part_of_id,
+    }
+    if column.format is not None and (column.type is ColumnType.DATE or not design_only):
+        data["format"] = column.format
+    data["empty_values"] = list(column.empty_values)
+    if column.confidence is not None and not design_only:
+        data["confidence"] = column.confidence
+    return data
+
+
+def columns_from_json(items: object) -> tuple[Column, ...]:
+    """Columns stored with column_json, read back. They were a valid design when stored, so anything else means the
+    stored data is corrupt: a ValueError (a 500), never a guess."""
+    errors: list[DesignError] = []
+    parsed = [_parse_column(item, index, errors) for index, item in enumerate(items if isinstance(items, list) else ())]
+    if not isinstance(items, list):
+        errors.append(DesignError(ErrorKind.WRONG_TYPE, (), "stored columns must be a list"))
+    columns = tuple(column for column in parsed if column is not None)
+    errors += validate_columns(columns) if not errors else []
+    if errors:
+        raise ValueError("stored columns are not a valid design: " + "; ".join(error.message for error in errors))
+    return columns
+
+
 def parse_suggestion(body: object, path_tenant: str) -> Suggestion:
     """openapi.yaml Suggestion: "422 if: a field is missing or of the wrong type, a meaning or type is not in the
     lists, a date column has no valid format, two columns share a source_name or a meaning, or tenant_id is given and

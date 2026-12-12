@@ -1,9 +1,10 @@
-"""Opaque page cursors for GET /rows and GET /rejected (decision 11; keyset pagination).
+"""Opaque page cursors for GET /rows, GET /rejected and GET /suggestions/{id}/failures (decision 11; keyset pagination).
 
 A cursor is the base64url form (no padding) of compact JSON: {"k": kind, "v": version, "f": source_file,
 "r": source_row, "i": raw id}, plus "c" (the column) for /rejected. The next page starts just after that row or item.
 The cursor pins the version, so a paged read never mixes versions; the API answers 422 when a request names another
-version (A16).
+version (A16). A /failures cursor is {"k", "n": run, "x": check index, "f", "r", "i"}: it pins the check run the same
+way, so a paged read of a suggestion's failures never mixes the run it started on with a later one.
 
 Why there is no signature: a cursor grants nothing. Every query that uses one is scoped to the caller's tenant, which
 comes from the API key and never from the cursor, and to the version the request reads. Editing f, r or i only moves
@@ -62,21 +63,32 @@ class RejectedCursor:
     column: str | None
 
 
-Cursor: TypeAlias = RowsCursor | RejectedCursor
-_C = TypeVar("_C", RowsCursor, RejectedCursor)
+@dataclass(frozen=True, slots=True)
+class FailuresCursor:
+    """The last item of a /failures page, which is ordered by check index, source_file, source_row, then raw id, within
+    one check run."""
 
-_KIND: Final = {RowsCursor: "rows", RejectedCursor: "rejected"}
+    run: int
+    check_index: int
+    source_file: str
+    source_row: int
+    raw_id: int
+
+
+Cursor: TypeAlias = RowsCursor | RejectedCursor | FailuresCursor
+_C = TypeVar("_C", RowsCursor, RejectedCursor, FailuresCursor)
+
+_KIND: Final = {RowsCursor: "rows", RejectedCursor: "rejected", FailuresCursor: "failures"}
 
 
 def encode_cursor(cursor: Cursor) -> str:
     """The cursor as an opaque, URL-safe string."""
-    payload: dict[str, object] = {
-        "k": _KIND[type(cursor)],
-        "v": cursor.version,
-        "f": cursor.source_file,
-        "r": cursor.source_row,
-        "i": cursor.raw_id,
-    }
+    payload: dict[str, object] = {"k": _KIND[type(cursor)]}
+    if isinstance(cursor, FailuresCursor):
+        payload.update({"n": cursor.run, "x": cursor.check_index})
+    else:
+        payload["v"] = cursor.version
+    payload.update({"f": cursor.source_file, "r": cursor.source_row, "i": cursor.raw_id})
     if isinstance(cursor, RejectedCursor):
         payload["c"] = cursor.column
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -121,6 +133,7 @@ def _exactly(cursor: _C, text: str) -> _C:
 
 _ROWS_KEYS: Final = frozenset({"k", "v", "f", "r", "i"})
 _REJECTED_KEYS: Final = _ROWS_KEYS | {"c"}
+_FAILURES_KEYS: Final = frozenset({"k", "n", "x", "f", "r", "i"})
 
 
 def decode_rows_cursor(text: str) -> RowsCursor:
@@ -145,5 +158,18 @@ def decode_rejected_cursor(text: str) -> RejectedCursor:
         _integer(payload, "r", INT4_MIN, INT4_MAX),
         _integer(payload, "i", 1, BIGINT_MAX),
         None if payload["c"] is None else _text(payload, "c"),
+    )
+    return _exactly(cursor, text)
+
+
+def decode_failures_cursor(text: str) -> FailuresCursor:
+    """The FailuresCursor encode_cursor made; InvalidCursor for anything else (see decode_rows_cursor)."""
+    payload = _payload(text, _KIND[FailuresCursor], _FAILURES_KEYS)
+    cursor = FailuresCursor(
+        _integer(payload, "n", 1, INT4_MAX),
+        _integer(payload, "x", 0, INT4_MAX),
+        _text(payload, "f"),
+        _integer(payload, "r", INT4_MIN, INT4_MAX),
+        _integer(payload, "i", 1, BIGINT_MAX),
     )
     return _exactly(cursor, text)

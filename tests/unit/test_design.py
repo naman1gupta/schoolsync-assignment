@@ -19,6 +19,8 @@ from app.domain.design import (
     Meaning,
     Override,
     apply_overrides,
+    column_json,
+    columns_from_json,
     parse_approval,
     parse_suggestion,
     storable,
@@ -411,3 +413,57 @@ def test_a_format_given_with_the_type_makes_a_valid_date() -> None:
 
     assert merged[2].type is ColumnType.DATE
     assert merged[2].format == "YYYY-MM-DD"
+
+
+# -- stored columns ---------------------------------------------------------------------------------------------
+
+
+def test_column_json_is_the_contracts_column() -> None:
+    """format only when there is one (the contract's format is never null); empty_values always; confidence when
+    known. design_only, as a saved version shows a column: no confidence, and a format only on a date (A9)."""
+    date = Column("Date", Meaning.DATE, ColumnType.DATE, False, True, "DD/MM/YYYY", ("NA",), 0.9)
+    text = Column("Name", Meaning.STUDENT_NAME, ColumnType.TEXT, True, False)
+    text_with_format = Column("Name", Meaning.STUDENT_NAME, ColumnType.TEXT, True, False, "DD/MM/YYYY")
+
+    assert column_json(date) == {
+        "source_name": "Date",
+        "meaning": "date",
+        "type": "date",
+        "can_be_empty": False,
+        "part_of_id": True,
+        "format": "DD/MM/YYYY",
+        "empty_values": ["NA"],
+        "confidence": 0.9,
+    }
+    assert column_json(date, design_only=True) == {k: v for k, v in column_json(date).items() if k != "confidence"}
+    assert column_json(text_with_format)["format"] == "DD/MM/YYYY"  # a suggestion keeps it for a later approval
+    assert column_json(text_with_format, design_only=True) == column_json(text)
+    assert column_json(text) == {
+        "source_name": "Name",
+        "meaning": "student_name",
+        "type": "text",
+        "can_be_empty": True,
+        "part_of_id": False,
+        "empty_values": [],
+    }
+
+
+def test_stored_columns_read_back_as_they_were() -> None:
+    stored = json.loads(json.dumps([column_json(column) for column in STUDENTS.columns]))
+
+    assert columns_from_json(stored) == STUDENTS.columns
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"source_name": "Name"},
+        [],
+        [{"source_name": "Name", "meaning": "student_name"}],
+        [column_json(Column("A", Meaning.OTHER, ColumnType.TEXT, True, False))] * 2,
+    ],
+    ids=["not a list", "no columns", "a column missing fields", "a repeated column"],
+)
+def test_corrupt_stored_columns_fail_loudly(stored: object) -> None:
+    with pytest.raises(ValueError, match="stored columns are not a valid design"):
+        columns_from_json(stored)

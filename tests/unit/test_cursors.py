@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
@@ -15,9 +16,12 @@ from app.domain.cursors import (
     INT4_MAX,
     INT4_MIN,
     MAX_CURSOR_LENGTH,
+    Cursor,
+    FailuresCursor,
     InvalidCursor,
     RejectedCursor,
     RowsCursor,
+    decode_failures_cursor,
     decode_rejected_cursor,
     decode_rows_cursor,
     encode_cursor,
@@ -25,6 +29,12 @@ from app.domain.cursors import (
 
 ROWS = RowsCursor(3, "gv_attendance_2026.xlsx", 418, 123_456)
 REJECTED = RejectedCursor(2, "gv_attendance_2026.xlsx", 3817, 9, "Date")
+FAILURES = FailuresCursor(2, 4, "gv_attendance_2026.xlsx", 3817, 9)
+DECODERS = {
+    RowsCursor: decode_rows_cursor,
+    RejectedCursor: decode_rejected_cursor,
+    FailuresCursor: decode_failures_cursor,
+}
 
 
 def wrap(raw: bytes | str) -> str:
@@ -48,14 +58,23 @@ ROWS_FIELDS: dict[str, object] = {"k": "rows", "v": 3, "f": "a.csv", "r": 1, "i"
         RejectedCursor(1, "test.csv", 1, 1, None),
         RowsCursor(INT4_MAX, "élèves \U0001f600.csv", INT4_MIN, BIGINT_MAX),
         RowsCursor(1, "", 0, 1),
+        FAILURES,
+        FailuresCursor(INT4_MAX, 0, "élèves \U0001f600.csv", INT4_MIN, BIGINT_MAX),
     ],
-    ids=["rows", "rejected", "rejected with a null column", "limits and non-ASCII", "empty file name"],
+    ids=[
+        "rows",
+        "rejected",
+        "rejected with a null column",
+        "limits and non-ASCII",
+        "empty file name",
+        "failures",
+        "failures at the limits",
+    ],
 )
-def test_a_cursor_decodes_to_itself(cursor: RowsCursor | RejectedCursor) -> None:
+def test_a_cursor_decodes_to_itself(cursor: Cursor) -> None:
     text = encode_cursor(cursor)
-    decode = decode_rejected_cursor if isinstance(cursor, RejectedCursor) else decode_rows_cursor
 
-    assert decode(text) == cursor
+    assert DECODERS[type(cursor)](text) == cursor
     assert "=" not in text
     assert set(text) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 
@@ -106,9 +125,40 @@ def test_garbage_is_an_invalid_cursor(text: str) -> None:
         decode_rows_cursor(text)
 
 
-def test_a_rows_cursor_is_refused_by_rejected() -> None:
+@pytest.mark.parametrize(
+    ("cursor", "decode"),
+    [
+        (ROWS, decode_rejected_cursor),
+        (ROWS, decode_failures_cursor),
+        (REJECTED, decode_failures_cursor),
+        (FAILURES, decode_rows_cursor),
+        (FAILURES, decode_rejected_cursor),
+    ],
+    ids=["rows on rejected", "rows on failures", "rejected on failures", "failures on rows", "failures on rejected"],
+)
+def test_a_cursor_is_refused_by_another_endpoint(cursor: Cursor, decode: Callable[[str], Cursor]) -> None:
     with pytest.raises(InvalidCursor, match="this endpoint"):
-        decode_rejected_cursor(encode_cursor(ROWS))
+        decode(encode_cursor(cursor))
+
+
+FAILURES_FIELDS: dict[str, object] = {"k": "failures", "n": 2, "x": 4, "f": "a.csv", "r": 1, "i": 1}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {**FAILURES_FIELDS, "n": 0},
+        {**FAILURES_FIELDS, "n": INT4_MAX + 1},
+        {**FAILURES_FIELDS, "x": -1},
+        {**FAILURES_FIELDS, "x": True},
+        {**FAILURES_FIELDS, "v": 2},
+        {key: value for key, value in FAILURES_FIELDS.items() if key != "x"},
+    ],
+    ids=["run 0", "run beyond int4", "a negative check index", "check index true", "a version", "no check index"],
+)
+def test_a_failures_cursor_with_a_bad_field_is_refused(fields: dict[str, object]) -> None:
+    with pytest.raises(InvalidCursor):
+        decode_failures_cursor(payload(**fields))
 
 
 @pytest.mark.parametrize("column", [7, True, ["Date"]], ids=["a number", "true", "a list"])
