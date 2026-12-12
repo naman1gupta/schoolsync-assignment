@@ -1,4 +1,5 @@
-"""The datasets registry, and the per-dataset lock. Every function takes the tenant and filters on it.
+"""The datasets registry, and the per-dataset lock. Every function but lock() takes the tenant and filters on it;
+lock() is keyed by a dataset_id that find() already resolved under the tenant.
 
 A dataset's surrogate id (dataset_id) names its clean tables and keys its lock; the client's dataset name is only ever
 a query parameter (ADR 0001 decision 2).
@@ -16,6 +17,14 @@ def find(conn: psycopg.Connection, tenant_id: str, name: str) -> int | None:
         "SELECT dataset_id FROM datasets WHERE tenant_id = %s AND name = %s", (tenant_id, name)
     ).fetchone()
     return None if row is None else int(row[0])
+
+
+def name_of(conn: psycopg.Connection, tenant_id: str, dataset_id: int) -> str | None:
+    """The dataset's name, or None if this tenant has no dataset with this id."""
+    row = conn.execute(
+        "SELECT name FROM datasets WHERE tenant_id = %s AND dataset_id = %s", (tenant_id, dataset_id)
+    ).fetchone()
+    return None if row is None else str(row[0])
 
 
 def get_or_create(conn: psycopg.Connection, tenant_id: str, name: str) -> int:

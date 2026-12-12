@@ -34,7 +34,6 @@ from typing import Final
 
 import psycopg
 from psycopg import errors
-from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from app.api.body import parse_json
@@ -219,12 +218,9 @@ def _run_build(conn: psycopg.Connection, claim: Claim, settings: Settings, stopp
         with conn.transaction():
             # A re-claimed job may have left staging tables from its previous attempt. They are not ours to keep.
             builds.drop(conn, builds.staging_tables(claim.dataset_id, claim.version, claim.seq, claim.attempt - 1))
-            name_row = conn.execute(
-                "SELECT name FROM datasets WHERE tenant_id = %s AND dataset_id = %s",
-                (claim.tenant_id, claim.dataset_id),
-            ).fetchone()
+            name = datasets.name_of(conn, claim.tenant_id, claim.dataset_id)
             saved = versions.get(conn, claim.tenant_id, claim.dataset_id, claim.version)
-        if name_row is None or saved is None:  # the foreign keys make this impossible
+        if name is None or saved is None:  # the foreign keys make this impossible
             raise BuildFailed("The dataset or version this job builds no longer exists.")
         columns = saved.columns
 
@@ -232,7 +228,7 @@ def _run_build(conn: psycopg.Connection, claim: Claim, settings: Settings, stopp
             _set_local(conn, "work_mem", settings.build_work_mem)
             _set_local(conn, "statement_timeout", f"{settings.build_statement_timeout_ms}ms")
             with _step(timings, "read"):
-                received, raw_max_id = builds.read_rows(conn, claim.tenant_id, name_row[0], columns)
+                received, raw_max_id = builds.read_rows(conn, claim.tenant_id, name, columns)
             with _step(timings, "reject"):
                 builds.find_rejections(conn, columns)
             with _step(timings, "load"):
@@ -262,10 +258,7 @@ def _run_build(conn: psycopg.Connection, claim: Claim, settings: Settings, stopp
         with _step(timings, "swap"):
             _swap(conn, claim, staging, built, columns, settings, timings)
         timings["total"] = round(time.perf_counter() - started, 4)
-        conn.execute(
-            "UPDATE jobs SET timings = %s WHERE job_id = %s AND attempts = %s",
-            (Jsonb(timings), claim.job_id, claim.attempt),
-        )
+        jobs.record_timings(conn, claim, timings)
         logger.info(
             "build succeeded",
             extra={"fields": {"received": received, "loaded": loaded, "rejected": rejected, "timings": timings}},

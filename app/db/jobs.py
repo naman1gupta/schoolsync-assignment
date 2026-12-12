@@ -213,6 +213,15 @@ def fail(conn: psycopg.Connection, claim: Claim, error: str, timings: Mapping[st
     return cursor.rowcount == 1
 
 
+def record_timings(conn: psycopg.Connection, claim: Claim, timings: Mapping[str, float]) -> None:
+    """After the swap committed: the build's step timings, including the swap and the total. Fenced by the claim's
+    attempt, so a worker that lost its claim writes nothing."""
+    conn.execute(
+        "UPDATE jobs SET timings = %s WHERE tenant_id = %s AND job_id = %s AND attempts = %s",
+        (Jsonb(dict(timings)), claim.tenant_id, claim.job_id, claim.attempt),
+    )
+
+
 def requeue(conn: psycopg.Connection, claim: Claim) -> bool:
     """Put a job back in the queue (the worker is stopping). A graceful stop doesn't use up an attempt (A38): the
     claim still counts in `attempts`, the fencing token, and `stops` takes it back off the crash count."""
