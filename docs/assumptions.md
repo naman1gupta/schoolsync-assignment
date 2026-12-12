@@ -238,9 +238,9 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
   - The request blocks and answers 200 or 409.
   - It reuses a completed build of that version only if the build's saved raw fingerprint still matches: the count
     and the maximum id of the dataset's raw rows. Otherwise it queues a rebuild and waits for it.
-  - After `ACTIVATION_TIMEOUT_S` (default 300), it answers a 503 `activation_timeout` problem with
-    `Retry-After: 5`. The build keeps running; a retry waits for the same queued or running job rather than queueing
-    another, and switches once it is done. A build that fails is a 409 `build_failed` naming the job.
+  - After `ACTIVATION_TIMEOUT_S` (default 120, under the public kit's 180 s client timeout), it answers a 503
+    `activation_timeout` problem with `Retry-After: 5`. The build keeps running; a retry waits for the same queued or
+    running job rather than queueing another, and switches once it is done. A build that fails is a 409 `build_failed` naming the job.
   - The new version is compared with the active version's live build (A2). With nothing active, the contract has
     nothing to compare: the first activation builds if needed and switches. Until then, readers see the default
     (the highest built version), which may already be the new version once its build finishes; the contract's

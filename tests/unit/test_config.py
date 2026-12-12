@@ -53,7 +53,7 @@ def test_defaults_apply_when_nothing_sets_a_value(tmp_path: Path, env: pytest.Mo
     assert (settings.host, settings.port) == ("127.0.0.1", 8000)
     assert settings.log_level == "INFO"
     assert settings.statement_timeout_ms == 30_000
-    assert settings.activation_timeout_s == 300.0
+    assert settings.activation_timeout_s == 120.0  # under the public kit's 180 s client timeout
     assert settings.tenants_file.name == "tenants.json"
 
 

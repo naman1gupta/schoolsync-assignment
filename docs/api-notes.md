@@ -16,7 +16,7 @@ so each item says what the service does today and what we propose instead.
 
 **Today.** `POST .../versions/{version}/activate` can only answer 200 or 409, so the request is synchronous: it
 blocks while the version builds (only when it has no build matching the raw rows), compares it with the active version,
-and switches. The service waits up to `ACTIVATION_TIMEOUT_S` (default 300). After that it answers a 503
+and switches. The service waits up to `ACTIVATION_TIMEOUT_S` (default 120, under a typical client's 180 s timeout). After that it answers a 503
 `activation_timeout` problem with `Retry-After: 5`. The build keeps running in the background; a retry waits for the
 same job instead of queueing another, and switches once it is done (assumption A18). On the seed, the slowest case
 (GV attendance, 250,000 rows) builds in about 2 seconds, so the 503 is a safety net, not the normal path.

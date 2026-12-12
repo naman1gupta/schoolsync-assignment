@@ -28,7 +28,9 @@ class Settings(BaseSettings):
     build_workers: int = Field(default=2, ge=1, le=32, description="threads that run build jobs")
     db_pool_max: int = Field(default=10, ge=2, le=100, description="most database connections the API holds")
     statement_timeout_ms: int = Field(default=30_000, ge=0, description="per API statement; 0 = no limit")
-    activation_timeout_s: float = Field(default=300.0, gt=0, description="how long activate waits for a build")
+    # 120 s stays under a typical client's timeout (the public kit's httpx client waits 180 s), so a slow build
+    # answers with the 503 that asks for a retry, not a client-side timeout that says nothing.
+    activation_timeout_s: float = Field(default=120.0, gt=0, description="how long activate waits for a build")
     # Builds and the worker (app/services/builds.py, app/worker.py).
     build_work_mem: str = Field(default="64MB", description="work_mem for a build's transaction (sorts, hashes)")
     build_statement_timeout_ms: int = Field(default=600_000, ge=0, description="per build statement; 0 = no limit")
