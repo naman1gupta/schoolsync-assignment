@@ -212,7 +212,8 @@ class _Tally:
         self.failed += 1
         if len(self.samples) < SAMPLE_SIZE:  # rows arrive in order, so the first ten are the lowest ten
             self.samples.append(ref)
-        if self.sink is None:
+        sink = self.sink
+        if sink is None:
             return
         if self.kept >= self.limit:
             self.capped = True
@@ -220,19 +221,20 @@ class _Tally:
         self.kept += 1
         failure = Failure(self.index, self.check, self.column, ref, value)
         if self.held is None:
-            self._send(failure)
+            self._send(sink, failure)
         else:
             self.held.append(failure)
 
-    def _send(self, failure: Failure) -> None:
-        if self.sink is not None:
-            self.sink(failure)
-            self.stored += 1
+    def _send(self, sink: FailureSink, failure: Failure) -> None:
+        sink(failure)
+        self.stored += 1
 
     def release(self) -> None:
+        """Send what is held, then send later failures as found. Nothing is held once discarded."""
         held, self.held = self.held, None
-        for failure in held or ():
-            self._send(failure)
+        if held and self.sink is not None:
+            for failure in held:
+                self._send(self.sink, failure)
 
     def discard(self) -> None:
         self.held, self.sink, self.capped = None, None, False
