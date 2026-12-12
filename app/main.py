@@ -19,7 +19,7 @@ from fastapi import FastAPI
 
 from app.api.errors import install_error_handlers
 from app.api.request_context import RequestContextMiddleware
-from app.api.routes import contract, health, suggestions, versions
+from app.api.routes import builds, contract, health, suggestions, versions
 from app.api.tenancy import TenancyMiddleware, TenantKeys
 from app.config import Settings, get_settings
 from app.db.migrations import ensure_schema_current
@@ -61,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(contract.router)
     app.include_router(suggestions.router)
     app.include_router(versions.router)
+    app.include_router(builds.router)
     # The middleware added last runs first.
     app.add_middleware(TenancyMiddleware, keys=keys)
     app.add_middleware(RequestContextMiddleware)

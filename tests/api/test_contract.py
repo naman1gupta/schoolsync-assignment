@@ -47,10 +47,6 @@ EXTRA_ROUTES = {
 }
 # Contract operations later phases add. Delete each line as its route lands; the test then holds the app to it.
 NOT_YET_BUILT = {
-    ("POST", "/v1/tenants/{tenant}/datasets/{dataset}/builds"),
-    ("GET", "/v1/tenants/{tenant}/jobs/{job_id}"),
-    ("GET", "/v1/tenants/{tenant}/datasets/{dataset}/rows"),
-    ("GET", "/v1/tenants/{tenant}/datasets/{dataset}/rejected"),
     ("POST", "/v1/tenants/{tenant}/joins/check"),
     ("POST", "/v1/tenants/{tenant}/datasets/{dataset}/versions/{version}/activate"),
     ("POST", "/v1/tenants/{tenant}/datasets/{dataset}/versions/{version}/rollback"),
