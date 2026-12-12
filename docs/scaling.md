@@ -53,21 +53,23 @@ Join checks and paged reads are not a concern: they stay well under a second at 
 - **Hash the IDs.** Keep a 16-byte digest of each full ID instead of its strings: 440 MiB becomes about 200 MiB at
   2.5 million rows. A collision could hide a repeat, at odds near 1 in 10^26. Or count repeats in SQL with
   `row_number()` over the ID, as the build's `duplicate_id` already does, which spills to disk instead of memory.
-- **Spool what is held.** The failure list and the `date_ambiguous` buffer go to a `SpooledTemporaryFile` in COPY's
-  text format (in memory up to a cap, on disk beyond), and the save transaction COPYs straight from it.
+- **Failures are already bounded.** Each check keeps at most `FAILURES_STORED_PER_CHECK` values (default 10,000,
+  about 3 MiB at 320 bytes a value), the `date_ambiguous` buffer included, and a column that no row has keeps no
+  `not_empty` values (A1, A34). Measured on GV attendance with 15 required columns no row has: 3.75 million
+  `not_empty` failures counted, none held.
 
 What the check pass holds today, measured with tracemalloc against the same run without each structure:
 
 | What | Holds | Worst case | 250,000 rows | 2.5 million rows |
 | --- | --- | --- | --- | --- |
 | `id_unique` key set (`_IdChecks.seen`) | every full ID seen so far | one per row, always | 44 MiB (183 bytes a row) | about 440 MiB |
-| `date_ambiguous` buffer (`_HeldTally.held`) | ambiguous dates, until a date that reads one way only settles the order (A34) | one per row, if every date is ambiguous | 76 MiB (320 bytes a value) | 765 MiB |
-| the failure list (`run_checks_on_rows`) | every failing value, until the save COPYs it | one per check per row | 320 bytes a value | |
+| `date_ambiguous` buffer (`_Tally.held`) | ambiguous dates, until a date that reads one way only settles the order (A34) | `FAILURES_STORED_PER_CHECK` | at most 3 MiB | at most 3 MiB |
+| the failure list (`run_checks_on_rows`) | failing values, until the save COPYs them | `FAILURES_STORED_PER_CHECK` per check | at most 3 MiB a check | at most 3 MiB a check |
 
 On the seed, the date buffer never holds much: a date settles the order by the third value in every column whose
 check passes, and in the one column whose check fails (Sunrise `Exam_Date`, 8,640 values, 2.6 MiB) the held values
-become the stored failures, the same objects. Every held value also carries its own copy of the file name (75 of the
-320 bytes): one shared string per file in `stream_rows` would cut the buffer and the list by a quarter.
+become the stored failures, the same objects. Before the limit, the buffer and the list could hold one value per row
+(76 MiB for every date of GV attendance ambiguous, 765 MiB at 10x).
 
 ### 2. Partition `raw_records` by group and dataset
 

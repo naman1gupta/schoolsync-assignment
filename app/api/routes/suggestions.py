@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from app.api.body import RawBody
-from app.api.deps import Pool, Tenant, tenant_context
+from app.api.deps import AppSettings, Pool, Tenant, tenant_context
 from app.api.schemas import CheckName, FailuresPage, SuggestionResult
 from app.services import suggestions as service
 
@@ -15,9 +15,9 @@ router = APIRouter(prefix="/v1/tenants/{tenant}", dependencies=[Depends(tenant_c
 
 
 @router.post("/suggestions", status_code=201, response_model=SuggestionResult)
-def create_suggestion(context: Tenant, pool: Pool, body: RawBody) -> SuggestionResult:
+def create_suggestion(context: Tenant, pool: Pool, settings: AppSettings, body: RawBody) -> SuggestionResult:
     """201 for every decision: approved, needs_review or rejected."""
-    return service.create(pool, context.tenant, body)
+    return service.create(pool, context.tenant, body, store_limit=settings.failures_stored_per_check)
 
 
 @router.get("/suggestions/{suggestion_id}", response_model=SuggestionResult)
@@ -26,8 +26,10 @@ def get_suggestion(context: Tenant, pool: Pool, suggestion_id: str) -> Suggestio
 
 
 @router.post("/suggestions/{suggestion_id}/approve", response_model=SuggestionResult)
-def approve_suggestion(context: Tenant, pool: Pool, suggestion_id: str, body: RawBody) -> SuggestionResult:
-    return service.approve(pool, context.tenant, suggestion_id, body)
+def approve_suggestion(
+    context: Tenant, pool: Pool, settings: AppSettings, suggestion_id: str, body: RawBody
+) -> SuggestionResult:
+    return service.approve(pool, context.tenant, suggestion_id, body, store_limit=settings.failures_stored_per_check)
 
 
 @router.get("/suggestions/{suggestion_id}/failures", response_model=FailuresPage)

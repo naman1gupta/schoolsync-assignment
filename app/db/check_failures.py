@@ -1,8 +1,8 @@
-"""Every failing value of every check, per check run (decision 15, A1). Every function takes the tenant and filters
-on it.
+"""The failing values of every check, per check run, and how many each check found and stored (A1). Every function
+takes the tenant and filters on it.
 
-Runs are append-only: a run's failures are written once, with COPY, in the transaction that keeps the run, and never
-changed or deleted afterwards (migration 0003). A later run adds its own.
+Runs are append-only: a run's failures and counts are written once, in the transaction that keeps the run, and never
+changed or deleted afterwards (migrations 0003 and 0007). A later run adds its own.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import psycopg
 from psycopg import sql
 
-from app.domain.checks import Failure
+from app.domain.checks import CheckResult, Failure
 from app.domain.cursors import FailuresCursor
 
 
@@ -59,6 +59,58 @@ def copy_failures(
             )
             count += 1
     return count
+
+
+@dataclass(frozen=True)
+class CheckCounts:
+    check_index: int
+    check: str
+    column: str | None
+    failed: int
+    stored: int
+    capped: bool
+
+
+def save_counts(
+    conn: psycopg.Connection, tenant_id: str, suggestion_id: uuid.UUID, run: int, results: Iterable[CheckResult]
+) -> None:
+    """For each check of the run that failed at least once: how many values failed, were stored, and whether the
+    store limit cut them."""
+    rows = [
+        (tenant_id, suggestion_id, run, index, r.check.value, r.column, r.failed, r.stored, r.capped)
+        for index, r in enumerate(results)
+        if r.failed
+    ]
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO check_failure_counts (tenant_id, suggestion_id, run, check_index, check_name, column_name,"
+            " failed, stored, capped) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            rows,
+        )
+
+
+def counts(
+    conn: psycopg.Connection,
+    tenant_id: str,
+    suggestion_id: uuid.UUID,
+    run: int,
+    *,
+    check: str | None,
+    column: str | None,
+) -> list[CheckCounts]:
+    """The run's counts, in check order, filtered as the failures are. The filters are values."""
+    rows = conn.execute(
+        """
+        SELECT check_index, check_name, column_name, failed, stored, capped
+          FROM check_failure_counts
+         WHERE tenant_id = %s AND suggestion_id = %s AND run = %s
+           AND (%s::text IS NULL OR check_name = %s::text)
+           AND (%s::text IS NULL OR column_name = %s::text)
+         ORDER BY check_index
+        """,
+        (tenant_id, suggestion_id, run, check, check, column, column),
+    ).fetchall()
+    return [CheckCounts(*row) for row in rows]
 
 
 def page(

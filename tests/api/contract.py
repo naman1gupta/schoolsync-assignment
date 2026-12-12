@@ -47,10 +47,24 @@ EXTRA_OPERATIONS: dict[str, dict[str, Any]] = {
                         JSON: {
                             "schema": {
                                 "type": "object",
-                                "required": ["suggestion_id", "run", "items", "next_cursor"],
+                                "required": ["suggestion_id", "run", "checks", "items", "next_cursor"],
                                 "properties": {
                                     "suggestion_id": {"type": "string"},
                                     "run": {"type": "integer", "minimum": 1},
+                                    "checks": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "required": ["check", "column", "failed", "stored", "capped"],
+                                            "properties": {
+                                                "check": {"$ref": "#/components/schemas/CheckResult/properties/check"},
+                                                "column": {"type": ["string", "null"]},
+                                                "failed": {"type": "integer", "minimum": 1},
+                                                "stored": {"type": "integer", "minimum": 0},
+                                                "capped": {"type": "boolean"},
+                                            },
+                                        },
+                                    },
                                     "items": {
                                         "type": "array",
                                         "items": {

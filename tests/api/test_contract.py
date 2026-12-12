@@ -150,6 +150,7 @@ ALLOWED = {
             {
                 "suggestion_id": "x",
                 "run": 1,
+                "checks": [{"check": "type_cast", "column": "A", "failed": 2, "stored": 1, "capped": True}],
                 "items": [{"check": "type_cast", "column": "A", "source_file": "a", "source_row": 1, "value": None}],
                 "next_cursor": None,
             },

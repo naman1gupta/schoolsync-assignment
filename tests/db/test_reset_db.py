@@ -8,7 +8,15 @@ from psycopg.types.json import Jsonb
 
 from scripts.reset_db import reset
 
-SERVICE_TABLES = ("datasets", "suggestions", "schema_versions", "check_failures", "jobs", "clean_tables")
+SERVICE_TABLES = (
+    "datasets",
+    "suggestions",
+    "schema_versions",
+    "check_failures",
+    "check_failure_counts",
+    "jobs",
+    "clean_tables",
+)
 
 
 def test_reset_keeps_raw_rows_and_wipes_the_rest(migrated_db: str) -> None:

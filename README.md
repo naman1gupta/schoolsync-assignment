@@ -203,6 +203,7 @@ Settings come from real environment variables first, then `.env` (optional; see 
 | `DB_POOL_MAX` | `10` | Most database connections the API holds |
 | `STATEMENT_TIMEOUT_MS` | `30000` | Limit per API statement; 0 = none |
 | `ACTIVATION_TIMEOUT_S` | `120` | How long activate waits for a build before answering 503 with `Retry-After`; under a typical client's timeout (the public kit waits 180 s) |
+| `FAILURES_STORED_PER_CHECK` | `10000` | The most failing values one check stores per run; counts stay exact, and `GET .../failures` says when a check's values were capped |
 | `BUILD_WORK_MEM` | `64MB` | `work_mem` for a build's transaction (sorts, hashes) |
 | `BUILD_STATEMENT_TIMEOUT_MS` | `600000` | Limit per build statement; 0 = none |
 | `JOB_POLL_S` | `0.2` | How often an idle worker looks for a job |

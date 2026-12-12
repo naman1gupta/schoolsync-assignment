@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # 120 s stays under a typical client's timeout (the public kit's httpx client waits 180 s), so a slow build
     # answers with the 503 that asks for a retry, not a client-side timeout that says nothing.
     activation_timeout_s: float = Field(default=120.0, gt=0, description="how long activate waits for a build")
+    failures_stored_per_check: int = Field(
+        default=10_000, ge=0, le=10_000_000, description="the most failing values one check stores per run (A1)"
+    )
     # Builds and the worker (app/services/builds.py, app/worker.py).
     build_work_mem: str = Field(default="64MB", description="work_mem for a build's transaction (sorts, hashes)")
     build_statement_timeout_ms: int = Field(default=600_000, ge=0, description="per build statement; 0 = no limit")

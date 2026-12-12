@@ -12,6 +12,7 @@ OUR_TABLES = {
     "datasets",
     "suggestions",
     "check_failures",
+    "check_failure_counts",
     "schema_versions",
     "jobs",
     "clean_tables",

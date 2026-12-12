@@ -29,10 +29,10 @@ from psycopg_pool import ConnectionPool
 
 from app.api.body import parse_json
 from app.api.errors import Problem, invalid_cursor, invalid_design, not_found
-from app.api.schemas import FailureItem, FailuresPage, SuggestionResult
+from app.api.schemas import FailureCounts, FailureItem, FailuresPage, SuggestionResult
 from app.db import check_failures, datasets, raw_records, suggestions, versions
 from app.db.raw_records import StreamStats
-from app.domain.checks import CheckResult, Failure, run_checks
+from app.domain.checks import DEFAULT_STORE_LIMIT, CheckResult, Failure, run_checks
 from app.domain.cursors import FailuresCursor, InvalidCursor, decode_failures_cursor, encode_cursor
 from app.domain.decisions import Decision, approval_blockers, approved_changes, decide, review_reasons
 from app.domain.design import Column, InvalidDesign, apply_overrides, parse_approval, parse_suggestion, storable
@@ -57,17 +57,19 @@ class CheckRun:
     checks_ms: float  # everything else: turning rows into RawRows and running the checks
 
 
-def run_checks_on_rows(pool: ConnectionPool, tenant: str, dataset: str, columns: Sequence[Column]) -> CheckRun:
+def run_checks_on_rows(
+    pool: ConnectionPool, tenant: str, dataset: str, columns: Sequence[Column], store_limit: int
+) -> CheckRun:
     """Stream the dataset's raw rows through run_checks, in one read-only transaction: it takes no lock but the
     ACCESS SHARE every SELECT takes, and writes nothing. Failures are kept in memory until the write transaction
-    stores them: one small object per failing value."""
+    stores them: one small object per failing value, at most `store_limit` per check (A1)."""
     stats = StreamStats()
     failures: list[Failure] = []
     started = time.perf_counter()
     with pool.connection() as conn, conn.transaction():
         conn.execute("SET TRANSACTION READ ONLY")
         rows = raw_records.stream_rows(conn, tenant, dataset, [column.source_name for column in columns], stats)
-        results = run_checks(columns, rows, failures.append)
+        results = run_checks(columns, rows, failures.append, store_limit)
     elapsed_ms = (time.perf_counter() - started) * 1000
     fetch_ms = stats.fetch_s * 1000
     return CheckRun(results, failures, stats.rows, round(fetch_ms, 1), round(elapsed_ms - fetch_ms, 1))
@@ -137,10 +139,12 @@ def _parsed(parse: Callable[[], _T], code: str, what: str) -> _T:
         raise invalid_design(error, code, what) from None
 
 
-def create(pool: ConnectionPool, tenant: str, body: bytes) -> SuggestionResult:
-    """POST /suggestions. 201 for every decision; the route sets the status."""
+def create(
+    pool: ConnectionPool, tenant: str, body: bytes, *, store_limit: int = DEFAULT_STORE_LIMIT
+) -> SuggestionResult:
+    """POST /suggestions. 201 for every decision; the route sets the status. store_limit: FAILURES_STORED_PER_CHECK."""
     suggestion = _parsed(lambda: parse_suggestion(parse_json(body), tenant), "invalid_suggestion", "suggestion")
-    run = run_checks_on_rows(pool, tenant, suggestion.dataset, suggestion.columns)
+    run = run_checks_on_rows(pool, tenant, suggestion.dataset, suggestion.columns, store_limit)
     if run.rows == 0:
         raise not_found(
             f"This school group has no raw rows for dataset {suggestion.dataset!r}. "
@@ -168,6 +172,7 @@ def create(pool: ConnectionPool, tenant: str, body: bytes) -> SuggestionResult:
             review_reasons=reasons,
         )
         check_failures.copy_failures(conn, tenant, suggestion_id, 1, run.failures)
+        check_failures.save_counts(conn, tenant, suggestion_id, 1, run.results)
         version = None
         if decision is Decision.APPROVED:
             version = _save_version(
@@ -281,6 +286,7 @@ def failures(
             raise invalid_cursor("it names a check run this suggestion doesn't have")
         run = after.run if after is not None else record.run
         items = check_failures.page(conn, tenant, sid, run, check=check, column=column, after=after, limit=limit + 1)
+        counted = check_failures.counts(conn, tenant, sid, run, check=check, column=column)
     more, items = len(items) > limit, items[:limit]
     next_cursor = None
     if more:
@@ -291,6 +297,10 @@ def failures(
     return FailuresPage(
         suggestion_id=str(sid),
         run=run,
+        checks=[
+            FailureCounts(check=c.check, column=c.column, failed=c.failed, stored=c.stored, capped=c.capped)
+            for c in counted
+        ],
         items=[
             FailureItem(
                 check=item.check,
@@ -316,8 +326,10 @@ def _already_approved(version: int | None) -> Problem:
     )
 
 
-def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) -> SuggestionResult:
-    """POST /suggestions/{id}/approve."""
+def approve(
+    pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes, *, store_limit: int = DEFAULT_STORE_LIMIT
+) -> SuggestionResult:
+    """POST /suggestions/{id}/approve. `store_limit`: FAILURES_STORED_PER_CHECK."""
     sid = _suggestion_id(suggestion_id)
     with pool.connection() as conn:
         record = suggestions.get(conn, tenant, sid)
@@ -328,7 +340,7 @@ def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) 
     approval = _parsed(lambda: parse_approval(parse_json(body)), "invalid_approval", "approval")
     columns = _parsed(lambda: apply_overrides(record.columns, approval.overrides), "invalid_approval", "approval")
 
-    run = run_checks_on_rows(pool, tenant, record.dataset, columns)
+    run = run_checks_on_rows(pool, tenant, record.dataset, columns, store_limit)
     checks = checks_json(run.results)
     blockers = approval_blockers(run.results)
     if blockers:
@@ -371,6 +383,7 @@ def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) 
             accepted=accepted,
         )
         check_failures.copy_failures(conn, tenant, sid, next_run, run.failures)
+        check_failures.save_counts(conn, tenant, sid, next_run, run.results)
 
     logger.info(
         "suggestion approved",

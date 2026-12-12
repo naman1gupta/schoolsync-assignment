@@ -4,10 +4,13 @@ Where the brief and `openapi.yaml` leave room, this file records the reading we 
 it. A1 to A20 keep the numbers of the readings proposed after the data recon (#1 to #20), as decided on 2026-12-12.
 A21 onwards came up while building. Every test named here exists: `tests/unit/test_traceability.py` checks.
 
-### A1. Every failing value is recorded when the checks run
-- **Decision.** A check result still carries counts and up to 10 `sample_rows`. Every failing value of every check is
-  also stored in `check_failures`: check index and name, column, `source_file`, `source_row`, raw id and value. They
-  are written with `COPY` in the transaction that saves the suggestion. Each check run has a number: the suggestion
+### A1. Failing values are recorded when the checks run, up to a limit per check
+- **Decision.** A check result still carries exact counts and up to 10 `sample_rows`. Each check also stores its
+  failing values in `check_failures`, up to `FAILURES_STORED_PER_CHECK` per run (default 10,000; the lowest rows
+  first): check index and name, column, `source_file`, `source_row`, raw id and value. They are written with `COPY`
+  in the transaction that saves the suggestion, beside `check_failure_counts`: for every failing check, how many
+  values failed, how many were stored, and `capped` when the limit left some out. `/failures` shows those counts, so
+  a capped check is never mistaken for a complete list. Each check run has a number: the suggestion
   is run 1, and a successful approval adds run 2 beside it, so runs are append-only (A31). An additive endpoint, `GET /v1/tenants/{tenant}/suggestions/{id}/failures`, pages through them. It filters on
   `check` and `column` and uses keyset paging like `/rejected`. Builds still record every rejected value for
   `/rejected`.
@@ -15,16 +18,23 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
   A stored value is what a person needs to find the row. For a column check it is the raw value as received
   (untrimmed; null when the key is missing or holds JSON null). For `id_not_empty` it is the ID's raw parts as a JSON
   array, and for `id_unique` the trimmed ID as a JSON array. `column_exists` and `id_present` fail for the dataset,
-  not for a row, so they store nothing. `run_checks` hands each failure to a sink as soon as it finds it, so the
-  checks never hold the failures in memory. `date_ambiguous` is the one exception: its values are stored only when
-  that check fails (A34).
+  not for a row, so they store nothing. `run_checks` hands most failures to a sink as soon as it finds them; it holds
+  `date_ambiguous`'s and `not_empty`'s back (A34). The limit applies where values are collected, held ones included,
+  so the check pass's memory for failures is bounded too: at most the limit per check.
 - **Why.** Brief rule 1 says to record every value that failed, either way. A `needs_review` suggestion may never be
-  built, so recording only at build time would lose those values.
+  built, so recording only at build time would lose those values. Without a limit, one wrong design could store a
+  value per row per check: 15 required columns missing from GV attendance would be 3.75 million values. Past 10,000,
+  more values of the same check help nobody find the problem, and the build's `/rejected` still lists every rejected
+  value.
 - **Pinned by.** `tests/unit/test_checks.py::test_every_failing_value_goes_to_the_sink_as_received`,
   `::test_id_not_empty_fails_a_row_with_one_empty_part_and_records_its_parts`,
   `::test_column_exists_fails_when_no_row_has_the_key_and_records_no_row`,
+  `::test_a_check_stores_at_most_the_limit_and_says_it_was_capped`, `::test_a_check_with_exactly_the_limit_is_not_capped`,
+  `::test_a_limited_run_stores_the_first_values_an_unlimited_run_stores` (Hypothesis),
+  `tests/db/test_failure_storage.py::test_absent_required_columns_store_nothing_and_every_check_stays_within_the_cap`,
   `tests/db/test_suggestions_concurrency.py::test_each_check_run_keeps_its_own_failures`,
-  `tests/api/test_failures.py::test_every_failing_value_in_order`.
+  `tests/api/test_failures.py::test_every_failing_value_in_order`, `::test_every_page_counts_each_failing_check`,
+  `::test_a_check_past_the_store_limit_says_it_was_capped`.
 
 ### A2. Activation keeps both the column sums and every student's totals
 - **Decision.** Activation compares the new version with the live build of the active version, as `openapi.yaml`
@@ -511,23 +521,29 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
   `tests/api/test_versions.py::test_a_hostile_dataset_name_is_only_a_value`.
 
 ### A34. A stored failure is a problem in itself
-- **Decision.** `check_failures` (and so `/failures`) holds a value when that value is a problem on its own.
+- **Decision.** `check_failures` (and so `/failures`) holds a value when that value is a problem on its own, up to
+  the limit per check (A1).
   - A value failing `type_cast`, `leading_zeros`, `not_empty`, `id_not_empty` or `id_unique` is stored whether or
     not its check passes. GV attendance's 125 unconvertible dates are stored although `type_cast` passes, because
     the build will reject those rows.
+  - `not_empty` stores nothing for a column that no row has: `column_exists` fails and says why every row is empty.
+    `run_checks` holds `not_empty`'s values until the column first appears, then sends them; if it never does, it
+    drops them. Its counts don't change (`failed` = every row).
   - An ambiguous date is stored only when `date_ambiguous` fails. One date that reads only one way settles the
     day/month order for the whole column, and then no ambiguous date is a problem.
   - The check results don't change: `failed` still counts every ambiguous date, and `sample_rows` still lists the
     first ten.
   - `run_checks` holds the ambiguous values until a date settles the order (then drops them and keeps nothing
-    more) or until the last row, when it sends them if the check failed. In the worst case (every date ambiguous) it
-    holds one value per row, but those are then the very objects the service stores; it costs extra only for dates
-    a later date makes harmless. On the term 1 seed a passing column held at most 2. `docs/scaling.md` has the
-    numbers and what we'd do at 10x.
+    more) or until the last row, when it sends them if the check failed. It holds at most the limit
+    (`FAILURES_STORED_PER_CHECK`), the lowest rows first. On the term 1 seed a passing column held at most 2.
 - **Why.** Decided on 2026-12-12. Storing every ambiguous date of a passing check listed 95,946 harmless values for
   GV attendance and made them most of the cost of saving its suggestion.
 - **Pinned by.** `tests/unit/test_checks.py::test_a_failing_date_ambiguous_stores_every_ambiguous_value_after_the_last_row`,
-  `::test_a_passing_date_ambiguous_stores_nothing_but_keeps_its_counts`,
+  `::test_a_passing_date_ambiguous_stores_nothing_but_keeps_its_counts`, `::test_held_ambiguous_dates_obey_the_limit`,
+  `::test_a_settled_date_ambiguous_stores_nothing_and_is_not_capped`,
+  `::test_not_empty_stores_nothing_for_a_column_that_never_appears`,
+  `::test_not_empty_stores_the_rows_before_its_column_first_appears`,
+  `::test_many_absent_required_columns_store_nothing_and_hold_nothing`,
   `::test_ambiguous_values_are_stored_exactly_when_the_check_fails` (Hypothesis),
   `tests/api/test_failures.py::test_ambiguous_dates_are_listed_only_when_their_check_fails`.
 

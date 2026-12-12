@@ -548,3 +548,105 @@ def test_no_rows_at_all() -> None:
     assert counts(results[(CN.TYPE_CAST, "Marks")]) == (True, 0, 0)
     assert counts(results[(CN.ID_UNIQUE, None)]) == (True, 0, 0)
     assert failures == []
+
+
+# -- what is stored: at most store_limit values per check (A1, A34) -----------------------------------------------
+
+
+def run_limited(
+    columns: Sequence[Column], raw_rows: Sequence[RawRow], limit: int
+) -> tuple[dict[tuple[CN, str | None], CheckResult], list[Failure]]:
+    failures: list[Failure] = []
+    results = run_checks(columns, raw_rows, failures.append, limit)
+    return {(result.check, result.column): result for result in results}, failures
+
+
+def test_a_check_stores_at_most_the_limit_and_says_it_was_capped() -> None:
+    results, failures = run_limited([col("Marks", ColumnType.INTEGER)], rows(*[{"Marks": "x"}] * 5), 3)
+
+    result = results[(CN.TYPE_CAST, "Marks")]
+    assert (counts(result), result.stored, result.capped) == ((False, 5, 5), 3, True)  # the counts stay exact
+    assert [f.ref.source_row for f in failures] == [1, 2, 3]  # the lowest rows
+    assert [r.source_row for r in result.sample_rows] == [1, 2, 3, 4, 5]
+
+
+def test_a_check_with_exactly_the_limit_is_not_capped() -> None:
+    results, failures = run_limited([col("Marks", ColumnType.INTEGER)], rows(*[{"Marks": "x"}] * 3), 3)
+
+    result = results[(CN.TYPE_CAST, "Marks")]
+    assert (result.failed, result.stored, result.capped, len(failures)) == (3, 3, False, 3)
+
+
+def test_not_empty_stores_nothing_for_a_column_that_never_appears() -> None:
+    """A34: column_exists already says why every row is empty; storing one value per row would add nothing."""
+    results, failures = run_limited([col("House", required=True)], rows({"Name": "A"}, {"Name": "B"}), 10)
+
+    not_empty = results[(CN.NOT_EMPTY, "House")]
+    assert counts(results[(CN.COLUMN_EXISTS, "House")]) == (False, 1, 1)
+    assert (counts(not_empty), not_empty.stored, not_empty.capped) == ((False, 2, 2), 0, False)
+    assert [r.source_row for r in not_empty.sample_rows] == [1, 2]
+    assert failures == []
+
+
+def test_not_empty_stores_the_rows_before_its_column_first_appears() -> None:
+    values: list[Values] = [{"Name": "A"}, {"House": ""}, {}, {"House": "Red"}]
+
+    results, failures = run_limited([col("House", required=True)], rows(*values), 10)
+
+    assert [(f.ref.source_row, f.value) for f in failures] == [(1, None), (2, ""), (3, None)]
+    assert results[(CN.NOT_EMPTY, "House")].stored == 3
+
+
+def test_held_ambiguous_dates_obey_the_limit() -> None:
+    results, failures = run_limited([DD_MM], rows(*[{"Exam_Date": "06/07/2026"}] * 5), 2)
+
+    result = results[(CN.DATE_AMBIGUOUS, "Exam_Date")]
+    assert (counts(result), result.stored, result.capped) == ((False, 5, 5), 2, True)
+    assert [f.ref.source_row for f in failures] == [1, 2]
+
+
+def test_a_settled_date_ambiguous_stores_nothing_and_is_not_capped() -> None:
+    values = [{"Exam_Date": "06/07/2026"}] * 5 + [{"Exam_Date": "13/07/2026"}]
+
+    results, failures = run_limited([DD_MM], rows(*values), 2)
+
+    result = results[(CN.DATE_AMBIGUOUS, "Exam_Date")]
+    assert (counts(result), result.stored, result.capped) == ((True, 6, 5), 0, False)
+    assert failures == []
+
+
+@given(st.lists(st.sampled_from(["x", "07", "7", "", None]), max_size=30), st.integers(min_value=0, max_value=6))
+def test_a_limited_run_stores_the_first_values_an_unlimited_run_stores(values: list[str | None], limit: int) -> None:
+    """None is a row without the key. Whatever the limit, each check stores the first `limit` values it would store
+    without one, in the same order, says it was capped exactly when it would have stored more, and counts the same."""
+    raw = rows(*[{} if value is None else {"Marks": value} for value in values])
+    columns = [col("Marks", ColumnType.INTEGER, required=True)]
+
+    everything, all_failures = run_limited(columns, raw, 10**9)
+    limited, failures = run_limited(columns, raw, limit)
+
+    assert list(limited.values()) == list(everything.values())
+    for key, result in limited.items():
+        unlimited = [f for f in all_failures if (f.check, f.column) == key]
+        assert [f for f in failures if (f.check, f.column) == key] == unlimited[:limit]
+        assert (result.stored, result.capped) == (min(len(unlimited), limit), len(unlimited) > limit)
+
+
+def test_many_absent_required_columns_store_nothing_and_hold_nothing() -> None:
+    """Fifteen required columns that no row has: each fails not_empty on every row, and none is stored or held."""
+    absent = [col(f"Absent_{n}", required=True) for n in range(15)]
+    columns = [col("Roll_No", required=True, id_=True), col("Marks", ColumnType.INTEGER), *absent]
+    values = [{"Roll_No": f"{n:06d}", "Marks": "x" if n % 2 else "7"} for n in range(20_000)]
+    held: list[int] = []
+
+    def sink(failure: Failure) -> None:
+        held.append(failure.check_index)
+
+    results = run_checks(columns, rows(*values), sink, 100)
+
+    by_check = {(r.check, r.column): r for r in results}
+    assert all(by_check[(CN.NOT_EMPTY, c.source_name)].failed == 20_000 for c in absent)
+    assert all(by_check[(CN.NOT_EMPTY, c.source_name)].stored == 0 for c in absent)
+    type_cast = by_check[(CN.TYPE_CAST, "Marks")]
+    assert (type_cast.failed, type_cast.stored, type_cast.capped) == (10_000, 100, True)
+    assert len(held) == 100

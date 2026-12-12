@@ -92,11 +92,25 @@ class FailureItem(BaseModel):
     value: str | None
 
 
+class FailureCounts(BaseModel):
+    """One check of the run that failed: how many values failed, how many were stored (at most
+    FAILURES_STORED_PER_CHECK), and whether that limit left some out (A1). A not_empty check on a column that never
+    appears stores none and is not capped: column_exists says why every row is empty (A34)."""
+
+    check: CheckName
+    column: str | None
+    failed: int
+    stored: int
+    capped: bool
+
+
 class FailuresPage(BaseModel):
-    """GET .../suggestions/{id}/failures: a page of one check run's failing values (an additive endpoint)."""
+    """GET .../suggestions/{id}/failures: a page of one check run's failing values (an additive endpoint). `checks`
+    counts every failing check of the run that the filters select, on every page."""
 
     suggestion_id: str
     run: int
+    checks: list[FailureCounts]
     items: list[FailureItem]
     next_cursor: str | None
 

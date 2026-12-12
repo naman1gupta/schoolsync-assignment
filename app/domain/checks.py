@@ -4,15 +4,19 @@ run_checks takes the rows sorted by (source_file in C order, source_row, raw id)
 as the rows arrive and raises RowOrderError when it breaks, because two results depend on it: sample_rows lists the
 lowest failing rows first, and id_unique counts the rows that repeat an EARLIER row.
 
-Every failing value goes to the failure sink as soon as it is found (A1), so what happens to it is the service's
-choice (today it lists them until the save transaction COPYs them). What the checks themselves keep is bounded:
-counters, and at most SAMPLE_SIZE rows per check. Two structures are the exceptions: the set of IDs seen so far (see
-_IdChecks) and date_ambiguous's held values (below). docs/scaling.md measures both and says what we'd do at 10x.
+Failing values go to the failure sink (A1), at most `store_limit` per check (FAILURES_STORED_PER_CHECK): the counts
+stay exact, and each result says how many values it stored and whether the limit cut them (`stored`, `capped`).
+So what the checks keep is bounded: counters, at most SAMPLE_SIZE rows per check, and at most `store_limit` held
+values per check. The one structure that grows with the data is the set of IDs seen so far (see _IdChecks);
+docs/scaling.md measures it and says what we'd do at 10x.
 
-date_ambiguous is the one check whose values are stored only when the check fails (A34): a value is stored when it is
-a problem in itself, and one ambiguous date is a problem only when nothing in the data settles the day/month order.
-So it holds its ambiguous values until a date settles the order, then drops them and holds nothing more, or until the
-rows end with the check failing, and then sends them all. Its counts are the same either way.
+Two checks hold their values back instead of sending them as they are found (A34):
+- date_ambiguous stores its values only when the check fails: one ambiguous date is a problem only when nothing in the
+  data settles the day/month order. It holds them until a date settles the order (then drops them and keeps nothing
+  more), or until the rows end with the check failing, and then sends them.
+- not_empty holds its values until the column first appears in a row, then sends them and sends the rest as found. A
+  column that never appears fails column_exists, which says it all: its not_empty stores nothing, not one value per
+  row.
 
 How each check decides is in PASSES; what each one counts is in _ColumnChecks.observe and _IdChecks.observe.
 """
@@ -22,7 +26,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, TypeAlias
 
@@ -31,6 +35,9 @@ from app.domain.design import Column
 
 SAMPLE_SIZE: Final = 10
 """openapi.yaml: "sample_rows: up to 10 failing rows ... lowest first"."""
+
+DEFAULT_STORE_LIMIT: Final = 10_000
+"""The most failing values one check stores in one run (FAILURES_STORED_PER_CHECK's default, A1)."""
 
 LEADING_ZERO: Final = re.compile("^[+-]?0[0-9]")
 """leading_zeros: "a leading zero followed by a digit (000123, 07.5; not 0 or 0.5)", at the start of the trimmed value,
@@ -98,7 +105,10 @@ FailureSink: TypeAlias = Callable[[Failure], None]
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    """openapi.yaml CheckResult. sample_rows keeps raw_id too; the API shows only source_file and source_row."""
+    """openapi.yaml CheckResult. sample_rows keeps raw_id too; the API shows only source_file and source_row.
+
+    `stored` and `capped` are not part of the contract's CheckResult and take no part in equality: how many failing
+    values went to the sink, and whether the store limit left some out (A1)."""
 
     check: CheckName
     column: str | None
@@ -106,6 +116,8 @@ class CheckResult:
     checked: int
     failed: int
     sample_rows: tuple[RowRef, ...]
+    stored: int = field(default=0, compare=False)
+    capped: bool = field(default=False, compare=False)
 
     @property
     def failure_rate(self) -> float:
@@ -159,73 +171,89 @@ PASSES: Final[Mapping[CheckName, Callable[[int, int], bool]]] = {
 
 
 class _Tally:
-    """The running count of one check: what it looked at, what failed, and the first SAMPLE_SIZE failing rows."""
+    """The running count of one check: what it looked at, what failed, the first SAMPLE_SIZE failing rows, and the
+    failing values it stores (at most `limit`).
 
-    __slots__ = ("check", "checked", "column", "failed", "index", "samples", "sink")
+    A tally sends each failure to the sink as it is found, unless it holds them (hold=True): then release() sends what
+    it holds and sends later failures as found, and discard() drops what it holds and keeps nothing more."""
 
-    def __init__(self, check: CheckName, column: str | None, index: int, sink: FailureSink) -> None:
+    __slots__ = (
+        "capped",
+        "check",
+        "checked",
+        "column",
+        "failed",
+        "held",
+        "index",
+        "kept",
+        "limit",
+        "samples",
+        "sink",
+        "stored",
+    )
+
+    def __init__(
+        self, check: CheckName, column: str | None, index: int, sink: FailureSink | None, limit: int, *, hold: bool
+    ) -> None:
         self.check = check
         self.column = column
         self.index = index
-        self.sink = sink
+        self.sink = sink  # None once discarded
+        self.limit = limit
         self.checked = 0
         self.failed = 0
         self.samples: list[RowRef] = []
+        self.held: list[Failure] | None = [] if hold else None
+        self.kept = 0  # failures sent or held: never more than `limit`
+        self.stored = 0  # failures sent to the sink
+        self.capped = False  # a failure was not kept because `limit` were already
 
     def fail(self, ref: RowRef, value: str | None) -> None:
         self.failed += 1
         if len(self.samples) < SAMPLE_SIZE:  # rows arrive in order, so the first ten are the lowest ten
             self.samples.append(ref)
-        self.sink(Failure(self.index, self.check, self.column, ref, value))
+        if self.sink is None:
+            return
+        if self.kept >= self.limit:
+            self.capped = True
+            return
+        self.kept += 1
+        failure = Failure(self.index, self.check, self.column, ref, value)
+        if self.held is None:
+            self._send(failure)
+        else:
+            self.held.append(failure)
+
+    def _send(self, failure: Failure) -> None:
+        if self.sink is not None:
+            self.sink(failure)
+            self.stored += 1
+
+    def release(self) -> None:
+        held, self.held = self.held, None
+        for failure in held or ():
+            self._send(failure)
+
+    def discard(self) -> None:
+        self.held, self.sink, self.capped = None, None, False
 
     def result(self) -> CheckResult:
         passed = PASSES[self.check](self.checked, self.failed)
-        return CheckResult(self.check, self.column, passed, self.checked, self.failed, tuple(self.samples))
-
-
-class _HeldTally(_Tally):
-    """date_ambiguous's tally: it counts like any other, but keeps its failures back from the sink (A34).
-
-    settle() says a checked value was not ambiguous, so the check can no longer fail: the held failures are dropped,
-    and later ones are counted without being kept. release() sends what is held if the check failed."""
-
-    __slots__ = ("held",)
-
-    def __init__(self, check: CheckName, column: str | None, index: int, sink: FailureSink) -> None:
-        super().__init__(check, column, index, sink)
-        self.held: list[Failure] | None = []
-
-    def fail(self, ref: RowRef, value: str | None) -> None:
-        self.failed += 1
-        if len(self.samples) < SAMPLE_SIZE:
-            self.samples.append(ref)
-        if self.held is not None:
-            self.held.append(Failure(self.index, self.check, self.column, ref, value))
-
-    def settle(self) -> None:
-        self.held = None
-
-    def release(self) -> None:
-        if self.held is not None and not self.result().passed:
-            for failure in self.held:
-                self.sink(failure)
-        self.held = None
+        return CheckResult(
+            self.check, self.column, passed, self.checked, self.failed, tuple(self.samples), self.stored, self.capped
+        )
 
 
 class _Tallies:
     """Creates the tallies in result order, numbering them: the number is a failure's check_index."""
 
-    def __init__(self, sink: FailureSink) -> None:
+    def __init__(self, sink: FailureSink, limit: int) -> None:
         self.sink = sink
+        self.limit = limit
         self.all: list[_Tally] = []
 
-    def new(self, check: CheckName, column: str | None) -> _Tally:
-        tally = _Tally(check, column, len(self.all), self.sink)
-        self.all.append(tally)
-        return tally
-
-    def new_held(self, check: CheckName, column: str | None) -> _HeldTally:
-        tally = _HeldTally(check, column, len(self.all), self.sink)
+    def new(self, check: CheckName, column: str | None, *, hold: bool = False) -> _Tally:
+        tally = _Tally(check, column, len(self.all), self.sink, self.limit, hold=hold)
         self.all.append(tally)
         return tally
 
@@ -248,13 +276,15 @@ class _ColumnChecks:
         numeric = column.type in (ColumnType.INTEGER, ColumnType.DECIMAL)
         self.leading_zeros = tallies.new(CheckName.LEADING_ZEROS, name) if numeric else None
         swappable = column.type is ColumnType.DATE and column.format in SWAPPABLE_FORMATS
-        self.date_ambiguous = tallies.new_held(CheckName.DATE_AMBIGUOUS, name) if swappable else None
-        self.not_empty = None if column.can_be_empty else tallies.new(CheckName.NOT_EMPTY, name)
+        self.date_ambiguous = tallies.new(CheckName.DATE_AMBIGUOUS, name, hold=True) if swappable else None
+        self.not_empty = None if column.can_be_empty else tallies.new(CheckName.NOT_EMPTY, name, hold=True)
 
     def observe(self, ref: RowRef, values: Mapping[str, str | None]) -> str | None:
         """Count one row; return its trimmed value, or None when the value is empty."""
         if not self.seen and self.name in values:
             self.seen = True
+            if self.not_empty is not None:  # the column exists: its not_empty values are worth storing (A34)
+                self.not_empty.release()
         raw = values.get(self.name)
         trimmed = non_empty(raw, self.empty_values)
         if trimmed is None:
@@ -272,7 +302,7 @@ class _ColumnChecks:
                 if swapped_is_real(match, rule.parts):
                     self.date_ambiguous.fail(ref, raw)
                 else:  # this date settles the order: the check passes, so no ambiguous value is a problem (A34)
-                    self.date_ambiguous.settle()
+                    self.date_ambiguous.discard()
         if self.leading_zeros is not None and LEADING_ZERO.match(trimmed):  # counts non-empty values (A4)
             self.leading_zeros.fail(ref, raw)
         return trimmed
@@ -286,8 +316,13 @@ class _ColumnChecks:
             self.leading_zeros.checked = self.non_empty
         if self.not_empty is not None:
             self.not_empty.checked = rows
+            if not self.seen:  # column_exists failed: every row is empty for that one reason
+                self.not_empty.discard()
         if self.date_ambiguous is not None:
-            self.date_ambiguous.release()
+            if self.date_ambiguous.result().passed:
+                self.date_ambiguous.discard()
+            else:
+                self.date_ambiguous.release()
 
 
 class _IdChecks:
@@ -323,16 +358,21 @@ class _IdChecks:
         self.not_empty.checked = rows
 
 
-def run_checks(columns: Sequence[Column], rows: Iterable[RawRow], failure_sink: FailureSink) -> tuple[CheckResult, ...]:
+def run_checks(
+    columns: Sequence[Column],
+    rows: Iterable[RawRow],
+    failure_sink: FailureSink,
+    store_limit: int = DEFAULT_STORE_LIMIT,
+) -> tuple[CheckResult, ...]:
     """Run every check that applies to the design over the rows, in one pass.
 
     openapi.yaml: "Checks are listed in suggestion column order (column checks), then the table checks": per column
     [column_exists, type_cast, leading_zeros, date_ambiguous, not_empty], then id_present, id_not_empty, id_unique.
-    Each failing value goes to failure_sink as it is found, except date_ambiguous's: those go after the last row, and
-    only if that check failed (A34). The rows must be sorted by (source_file, source_row, raw_id); RowOrderError if
-    they are not.
+    At most `store_limit` failing values per check go to failure_sink, most as they are found; date_ambiguous's and
+    not_empty's are held back as the module docstring says (A34). The rows must be sorted by (source_file,
+    source_row, raw_id); RowOrderError if they are not.
     """
-    tallies = _Tallies(failure_sink)
+    tallies = _Tallies(failure_sink, store_limit)
     column_checks = [_ColumnChecks(column, tallies) for column in columns]
     id_present = tallies.new(CheckName.ID_PRESENT, None)
     ids = _IdChecks(columns, tallies) if any(column.part_of_id for column in columns) else None

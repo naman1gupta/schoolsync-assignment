@@ -10,8 +10,10 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.api.deps import app_settings
 from app.domain.cursors import FailuresCursor, RowsCursor, encode_cursor
 from tests.api.conftest import GV, SR, approve, col, key_headers, problem, suggest
 
@@ -65,6 +67,41 @@ def test_every_failing_value_in_order(client: TestClient, suggestion: str) -> No
     assert (body["suggestion_id"], body["run"], body["next_cursor"]) == (suggestion, 1, None)
     assert items(body) == EVERY_FAILURE
     assert all(item.keys() == {"check", "column", "source_file", "source_row", "value"} for item in body["items"])
+
+
+COUNTS = [
+    {"check": "type_cast", "column": "Marks", "failed": 2, "stored": 2, "capped": False},
+    {"check": "leading_zeros", "column": "Marks", "failed": 2, "stored": 2, "capped": False},
+    {"check": "id_unique", "column": None, "failed": 1, "stored": 1, "capped": False},
+]
+
+
+def test_every_page_counts_each_failing_check(client: TestClient, suggestion: str) -> None:
+    """checks: every failing check the filters select, on every page, with how many values it stored (A1)."""
+    first, second = every_page(client, suggestion, limit=3)
+
+    assert first["checks"] == second["checks"] == COUNTS
+    assert page(client, suggestion, check="leading_zeros").json()["checks"] == [COUNTS[1]]
+    assert page(client, suggestion, column="Marks").json()["checks"] == COUNTS[:2]
+
+
+def test_a_check_past_the_store_limit_says_it_was_capped(
+    client: TestClient, app: FastAPI, make_dataset: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FAILURES_STORED_PER_CHECK=1: each check stores its lowest failing value; the result's counts stay exact."""
+    limited = app.state.settings.model_copy(update={"failures_stored_per_check": 1})
+    monkeypatch.setitem(app.dependency_overrides, app_settings, lambda: limited)
+    result = suggest(client, make_dataset(ROWS), DESIGN)
+
+    body = page(client, result["suggestion_id"]).json()
+
+    assert body["checks"] == [
+        {"check": "type_cast", "column": "Marks", "failed": 2, "stored": 1, "capped": True},
+        {"check": "leading_zeros", "column": "Marks", "failed": 2, "stored": 1, "capped": True},
+        COUNTS[2],
+    ]
+    assert items(body) == [EVERY_FAILURE[0], EVERY_FAILURE[2], EVERY_FAILURE[4]]
+    assert [c["failed"] for c in result["checks"] if c["check"] in ("type_cast", "leading_zeros")] == [2, 2]
 
 
 @pytest.mark.parametrize(

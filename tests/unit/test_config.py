@@ -18,6 +18,7 @@ SETTINGS_VARIABLES = (
     "DB_POOL_MAX",
     "STATEMENT_TIMEOUT_MS",
     "ACTIVATION_TIMEOUT_S",
+    "FAILURES_STORED_PER_CHECK",
     "HOST",
     "PORT",
 )
@@ -54,6 +55,7 @@ def test_defaults_apply_when_nothing_sets_a_value(tmp_path: Path, env: pytest.Mo
     assert settings.log_level == "INFO"
     assert settings.statement_timeout_ms == 30_000
     assert settings.activation_timeout_s == 120.0  # under the public kit's 180 s client timeout
+    assert settings.failures_stored_per_check == 10_000
     assert settings.tenants_file.name == "tenants.json"
 
 

@@ -34,6 +34,7 @@ recorded, and a `needs_review` suggestion may never be built, so `/rejected` can
 ```
 GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&limit=&cursor=
 200 {"suggestion_id": "...", "run": 1,
+     "checks": [{"check": "type_cast", "column": "Date", "failed": 125, "stored": 125, "capped": false}],
      "items": [{"check": "type_cast", "column": "Date",
                 "source_file": "gv_attendance_term1.csv", "source_row": 3817, "value": "2026-06-16"}],
      "next_cursor": "..." | null}
@@ -45,12 +46,18 @@ GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&lim
 - **What is listed.** A value that is a problem in itself (A34): every value failing `type_cast`, `leading_zeros`,
   `not_empty`, `id_not_empty` or `id_unique`, even when its check passes (GV attendance lists its 125 bad dates,
   which the build will reject). Ambiguous dates only when `date_ambiguous` fails: one date that reads only one way
-  settles the order for the column. The check results' counts are unaffected.
+  settles the order for the column. No `not_empty` values for a column that no row has (`column_exists` says
+  why). The check results' counts are unaffected.
+- **A limit per check.** Each check stores at most `FAILURES_STORED_PER_CHECK` values per run (default 10,000),
+  its lowest rows first. `checks` lists, on every page, each failing check the filters select: `failed` (as in the
+  result), `stored` and `capped` (true when the limit left values out), so a client knows whether the list is
+  complete (A1).
 - **Runs.** The failures are stored when the suggestion is checked (run 1). A successful approval re-checks and
   stores its failures as run 2, beside run 1: runs are append-only. The endpoint serves the latest run and says
   which in `run`; a cursor carries its run, so paging that began before an approval finishes on the run it began
   on (decision 15, assumptions A1 and A31).
-- **Shape.** Each item has exactly `check`, `column`, `source_file`, `source_row` and `value`. `value` is the raw
+- **Shape.** Each `checks` entry has exactly `check`, `column`, `failed`, `stored` and `capped`. Each item has
+  exactly `check`, `column`, `source_file`, `source_row` and `value`. `value` is the raw
   value as received (null when missing or JSON null); for `id_not_empty` the ID's raw parts and for `id_unique` the
   trimmed ID, each as a JSON array in a string (`"[\"0001\", \"A\"]"`), so `value` is always a string or
   null. `tests/api/contract.py` holds this schema next to the contract's, so the same response validation covers
