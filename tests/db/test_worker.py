@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import itertools
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import psycopg
@@ -15,45 +15,15 @@ from psycopg import sql
 from app.db import builds as build_sql
 from app.db import jobs
 from app.worker import Worker
-from tests.db.building import SR, Service, column
+from tests.db.building import SR, Service, column, wait_for
 
 ROLL = column("Roll", "student_id", pid=True)
-
-
-def wait_for(condition: Callable[[], bool], what: str, timeout_s: float = 30) -> None:
-    deadline = time.monotonic() + timeout_s
-    while not condition():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.02)
 
 
 def job_row(service: Service, job_id: str) -> tuple[Any, ...]:
     row = service.conn.execute("SELECT status, attempts, error FROM jobs WHERE job_id = %s", (job_id,)).fetchone()
     assert row is not None
     return tuple(row)
-
-
-@pytest.fixture
-def fast(service: Service) -> Service:
-    service.settings = service.settings.model_copy(
-        update={"job_poll_s": 0.02, "job_heartbeat_s": 0.1, "job_stale_after_s": 1.0}
-    )
-    return service
-
-
-@pytest.fixture
-def started() -> Iterator[Callable[..., Worker]]:
-    workers: list[Worker] = []
-
-    def start(service: Service, threads: int = 1, **kwargs: Any) -> Worker:
-        worker = Worker(service.settings, threads=threads, **kwargs)
-        worker.start()
-        workers.append(worker)
-        return worker
-
-    yield start
-    for worker in workers:
-        worker.stop(grace_s=2)
 
 
 def test_a_stale_job_is_reclaimed_and_finishes(fast: Service, started: Callable[..., Worker]) -> None:

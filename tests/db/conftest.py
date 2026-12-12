@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import psycopg
 import pytest
 
 from app.config import Settings
 from app.db.pool import open_pool
+from app.worker import Worker
 from scripts import testdb
 from tests.db.building import Service
 from tests.logcheck import Capture
@@ -83,3 +85,26 @@ def seeded(db_url: str) -> Iterator[Service]:
         yield helper
     finally:
         helper.close()
+
+
+@pytest.fixture
+def fast(service: Service) -> Service:
+    service.settings = service.settings.model_copy(
+        update={"job_poll_s": 0.02, "job_heartbeat_s": 0.1, "job_stale_after_s": 1.0}
+    )
+    return service
+
+
+@pytest.fixture
+def started() -> Iterator[Callable[..., Worker]]:
+    workers: list[Worker] = []
+
+    def start(service: Service, threads: int = 1, **kwargs: Any) -> Worker:
+        worker = Worker(service.settings, threads=threads, **kwargs)
+        worker.start()
+        workers.append(worker)
+        return worker
+
+    yield start
+    for worker in workers:
+        worker.stop(grace_s=2)
