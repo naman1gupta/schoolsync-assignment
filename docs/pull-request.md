@@ -27,14 +27,14 @@ written (its output matches the README's), `make lint`, and every test that need
 
 ## Highlights
 
-- **A 2.2 s build** of GV attendance (250,000 rows: median of 5 with `RUNS=5 make bench`, as the job measures it), and a 1.6 s check pass over
-  every row. A copy ten times bigger builds in 25 to 29 s, still inside the brief's 60 s.
+- **A 2.2 s build** of GV attendance (250,000 rows: median of 5 with `RUNS=5 make bench`, as the job measures it),
+  and a 1.6 s check pass over every row. A copy ten times bigger builds in 25 to 29 s, still inside the brief's 60 s.
 - **Every public test passes, on both terms**: term 1, 20 passed and the 2 term 2 tests skipped; term 2, 10 passed
   and 12 skipped. On Python 3.11 and 3.12.
 - **Every trap in the seed is caught**, and the demo's numbers are the public tests' numbers (table below).
-- **Zero failed or mixed reads across 10 switches**: about 2,000 reads through the API and the SQL view while a version
-  is activated and rolled back 5 times (`tests/api/test_activation.py::test_readers_never_fail_or_mix_versions_while_versions_switch`).
-- **1,386 tests**, all green on Python 3.11 and 3.12: 1,364 of ours (784 unit, 34 golden, 148 db, 398 api) and the
+- **Zero failed or mixed reads across 10 switches**: about 2,600 pages read through the API and 5,000 reads of the SQL
+  view while a version is activated and rolled back 5 times (`tests/api/test_activation.py::test_readers_never_fail_or_mix_versions_while_versions_switch`).
+- **1,408 tests**, all green on Python 3.11 and 3.12: 1,386 of ours (803 unit, 34 golden, 149 db, 400 api) and the
   22 public tests. They include every public number reproduced from the seed files with no database, every api
   response validated against `openapi.yaml`, Python and SQL casting parity, hostile names, cross-group isolation and a
   check on every log line. `app/domain` has 100% branch coverage.
