@@ -176,13 +176,14 @@ class _Fields:
         self.errors.append(DesignError(kind, (*self.path, key), where + message, self.column))
 
     def _get(self, key: str, required: bool) -> object | None:
-        if key not in self.obj:
-            if required:
+        """The field's value, or None when it is absent or null. Null in an optional field means "left out"; in a
+        required field it is an error, as a missing one is (A29)."""
+        value = self.obj.get(key)
+        if value is None and required:
+            if key in self.obj:
+                self.error(ErrorKind.WRONG_TYPE, key, f"{key} is required and must not be null.")
+            else:
                 self.error(ErrorKind.MISSING, key, f"{key} is required.")
-            return None
-        value = self.obj[key]
-        if value is None:
-            self.error(ErrorKind.WRONG_TYPE, key, f"{key} must not be null; leave it out instead.")
         return value
 
     def text(self, key: str, *, required: bool = False) -> str | None:

@@ -83,6 +83,10 @@ def test_a_column_has_every_field_typed() -> None:
     "raw",
     [
         pytest.param(without(body(), "tenant_id"), id="tenant_id left out"),
+        pytest.param(body(tenant_id=None), id="tenant_id null"),
+        pytest.param(body(column(format=None)), id="format null on a text column"),
+        pytest.param(body(column(empty_values=None)), id="empty_values null"),
+        pytest.param(body(column(confidence=None)), id="confidence null"),
         pytest.param(body(dataset="a"), id="one-letter dataset"),
         pytest.param(body(dataset="a" + "b" * 62), id="63-character dataset"),
         pytest.param(body(dataset="exam_marks_2"), id="dataset with digits and underscores"),
@@ -128,7 +132,6 @@ REFUSED: list[Refusal] = [
     ("dataset empty", body(dataset=""), [(ErrorKind.INVALID_DATASET, ("dataset",))]),
     ("tenant_id of another tenant", body(tenant_id="sunrise"), [(ErrorKind.TENANT_MISMATCH, ("tenant_id",))]),
     ("tenant_id is a number", body(tenant_id=7), [(WRONG_TYPE, ("tenant_id",))]),
-    ("tenant_id is null", body(tenant_id=None), [(WRONG_TYPE, ("tenant_id",))]),
     ("columns missing", without(body(), "columns"), [(MISSING, ("columns",))]),
     ("columns is an object", body(columns={"a": 1}), [(WRONG_TYPE, ("columns",))]),
     ("columns is empty", body(columns=[]), [(ErrorKind.NO_COLUMNS, ("columns",))]),
@@ -147,6 +150,11 @@ REFUSED: list[Refusal] = [
     ("can_be_empty a string", body(column(can_be_empty="false")), [(WRONG_TYPE, (*C0, "can_be_empty"))]),
     ("part_of_id 1", body(column(part_of_id=1)), [(WRONG_TYPE, (*C0, "part_of_id"))]),
     ("can_be_empty null", body(column(can_be_empty=None)), [(WRONG_TYPE, (*C0, "can_be_empty"))]),
+    ("part_of_id null", body(column(part_of_id=None)), [(WRONG_TYPE, (*C0, "part_of_id"))]),
+    ("source_name null", body(column(None)), [(WRONG_TYPE, (*C0, "source_name"))]),
+    ("meaning null", body(column(meaning=None)), [(WRONG_TYPE, (*C0, "meaning"))]),
+    ("type null", body(column(type_=None)), [(WRONG_TYPE, (*C0, "type"))]),
+    ("columns null", body(columns=None), [(WRONG_TYPE, ("columns",))]),
     ("date with no format", body(column("D", "date", "date")), [(ErrorKind.DATE_WITHOUT_FORMAT, (*C0, "format"))]),
     (
         "date format in lower case",
@@ -159,10 +167,13 @@ REFUSED: list[Refusal] = [
         [(ErrorKind.DATE_WITHOUT_FORMAT, (*C0, "format"))],
     ),
     ("date format a number", body(column("D", "date", "date", format=5)), [(WRONG_TYPE, (*C0, "format"))]),
-    ("format null", body(column(format=None)), [(WRONG_TYPE, (*C0, "format"))]),
+    (
+        "format null on a date",
+        body(column("D", "date", "date", format=None)),
+        [(ErrorKind.DATE_WITHOUT_FORMAT, (*C0, "format"))],
+    ),
     ("empty_values a string", body(column(empty_values="AB")), [(WRONG_TYPE, (*C0, "empty_values"))]),
     ("empty_values with a number", body(column(empty_values=["AB", 0])), [(WRONG_TYPE, (*C0, "empty_values"))]),
-    ("empty_values null", body(column(empty_values=None)), [(WRONG_TYPE, (*C0, "empty_values"))]),
     (
         "empty_values with NUL",
         body(column(empty_values=["A\x00"])),
@@ -268,6 +279,20 @@ STUDENTS = parse_suggestion(
 
 def test_an_approval_with_nothing_in_it_is_valid() -> None:
     assert parse_approval({}) == Approval(None, ())
+    assert parse_approval({"approved_by": None, "columns": None}) == Approval(None, ())
+
+
+def test_null_in_an_optional_field_means_left_out() -> None:
+    """A29: null is the same as leaving the field out, in a suggestion and in an approval's overrides."""
+    with_nulls = body(column(format=None, empty_values=None, confidence=None), tenant_id=None)
+    left_out = without(body(column()), "tenant_id")
+    every_field_null = dict.fromkeys(("meaning", "type", "format", "can_be_empty", "part_of_id", "empty_values"))
+
+    assert parse_suggestion(with_nulls, "green_valley") == parse_suggestion(left_out, "green_valley")
+    assert parse_suggestion(with_nulls, "green_valley").columns[0].empty_values == ()
+    approval = parse_approval({"columns": [{"source_name": "Roll_No", **every_field_null}]})
+    assert approval.overrides == (Override("Roll_No"),)
+    assert apply_overrides(STUDENTS.columns, approval.overrides) == STUDENTS.columns
 
 
 def test_an_approval_parses_its_overrides() -> None:
@@ -291,7 +316,11 @@ def test_an_approval_parses_its_overrides() -> None:
         pytest.param([], [(WRONG_TYPE, ())], id="body is a list"),
         pytest.param({"approved_by": 5}, [(WRONG_TYPE, ("approved_by",))], id="approved_by a number"),
         pytest.param({"columns": {}}, [(WRONG_TYPE, ("columns",))], id="columns an object"),
-        pytest.param({"columns": None}, [(WRONG_TYPE, ("columns",))], id="columns null"),
+        pytest.param(
+            {"columns": [{"source_name": None, "type": "text"}]},
+            [(WRONG_TYPE, (*C0, "source_name"))],
+            id="source_name null",
+        ),
         pytest.param({"columns": ["Roll_No"]}, [(WRONG_TYPE, C0)], id="an override is a string"),
         pytest.param({"columns": [{"type": "text"}]}, [(MISSING, (*C0, "source_name"))], id="no source_name"),
         pytest.param(

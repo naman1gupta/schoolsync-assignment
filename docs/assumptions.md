@@ -340,8 +340,12 @@ tracks which tests exist.
 
 ### A29. Suggestion and approval bodies, beyond the listed 422s
 - **Decision.**
-  - `null` is never a value. An optional field (`tenant_id`, `format`, `empty_values`, `confidence`, `approved_by`,
-    every override field) is either left out or given with its type, so `"format": null` is a 422.
+  - `null` in an optional field means "left out": `tenant_id`, `format`, `empty_values` (so `[]`), `confidence`,
+    `approved_by`, an approval's `columns`, and every field of an override (so no change). A date column still
+    needs a valid format, so a null `format` on a date is a 422. `null` in a required field (`dataset`, `columns`,
+    `source_name`, `meaning`, `type`, `can_be_empty`, `part_of_id`, an override's `source_name`) is a 422, as a
+    missing one is. (Decided on 2026-12-12: an implementation built on optional pydantic fields accepts null, so
+    refusing it could only fail a client that sends it.)
   - Free text PostgreSQL can't store is a 422 `unstorable_text`: a NUL character, or half of a surrogate pair (JSON
     can spell `\ud800` alone; UTF-8 can't encode it). This covers `empty_values` too.
   - A date's `format` must be one of the six spellings exactly, case included: `dd/mm/yyyy` is a 422.
@@ -355,8 +359,10 @@ tracks which tests exist.
   - Every error is reported at once, in body order, each with its JSON path. An error names its column by
     `source_name` when that is valid (1 to 200 storable characters) and by position (`columns[3]`) otherwise, so
     an invalid name is never echoed back.
-- **Why.** Each is the narrowest reading of "a field is missing or of the wrong type". A NUL or a lone surrogate
-  would otherwise fail inside the database as a 500. Reporting every error at once saves a client round trips.
-- **Pinned by.** `tests/unit/test_design.py::test_refused` (a case per rule), `::test_overrides_refused`,
+- **Why.** Apart from null, each is the narrowest reading of "a field is missing or of the wrong type". A NUL or a
+  lone surrogate would otherwise fail inside the database as a 500. Reporting every error at once saves a client
+  round trips.
+- **Pinned by.** `tests/unit/test_design.py::test_refused` (a case per rule), `::test_accepted` (the null cases),
+  `::test_null_in_an_optional_field_means_left_out`, `::test_overrides_refused`,
   `::test_every_error_is_reported_at_once_in_body_order`, `::test_a_source_name_that_breaks_a_rule_is_never_echoed`,
   `::test_storable_text_has_no_nul_and_no_lone_surrogate`.
