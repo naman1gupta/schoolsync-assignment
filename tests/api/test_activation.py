@@ -226,6 +226,16 @@ def test_rollback_of_a_version_that_is_not_active_is_409(client: TestClient, thr
 # -- the school year, with readers throughout ---------------------------------------------------------------------
 
 
+def wait_until(condition: Callable[[], bool], what: str, timeout_s: float = 60) -> None:
+    """Poll until `condition` holds, instead of sleeping a fixed time: the test waits as long as the readers need
+    (no more on a fast machine, enough on a slow one), and fails naming what never happened."""
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"waited {timeout_s} s for {what}")
+        time.sleep(0.01)
+
+
 @dataclass
 class Page:
     started: float
@@ -277,15 +287,19 @@ def test_a_term_2_version_activates_and_rolls_back_to_term_1_with_readers_throug
     for thread in threads:
         thread.start()
     try:
-        time.sleep(0.3)
+        wait_until(lambda: bool(pages or errors), "a page of version 1")
         activate_started = time.time()
         assert ok(act(client, dataset, v2)) == v2
         activated = time.time()
-        time.sleep(0.3)
+        wait_until(
+            lambda: bool(errors) or any(p.first and p.started > activated for p in list(pages)), "a scan after it"
+        )
         rollback_started = time.time()
         assert ok(act(client, dataset, v2, "rollback")) == v1
         rolled_back = time.time()
-        time.sleep(0.3)
+        wait_until(
+            lambda: bool(errors) or any(p.first and p.started > rolled_back for p in list(pages)), "a scan after"
+        )
     finally:
         stop.set()
         for thread in threads:
@@ -451,15 +465,35 @@ def test_readers_never_fail_or_mix_versions_while_versions_switch(
     threads += [threading.Thread(target=view_reader, args=(prepared,)) for prepared in (False, True)]
     for thread in threads:
         thread.start()
+
+    def read_in(version: int) -> None:
+        """Wait until, since now, a whole API scan of `version` finished and both view readers read it again."""
+        scans, views, prepared = (
+            tally.scans.get(version, 0),
+            tally.view_reads.get(version, 0),
+            tally.view_reads.get(0, 0),
+        )
+        wait_until(
+            lambda: (
+                bool(tally.errors)
+                or (
+                    tally.scans.get(version, 0) > scans
+                    and tally.view_reads.get(version, 0) > views
+                    and tally.view_reads.get(0, 0) > prepared
+                )
+            ),
+            f"a scan and view reads of version {version}",
+        )
+
     try:
+        read_in(v1)
         for _ in range(CYCLES):
-            time.sleep(0.4)
             assert ok(act(client, dataset, v2)) == v2
             tally.switches += 1
-            time.sleep(0.4)
+            read_in(v2)
             assert ok(act(client, dataset, v2, "rollback")) == v1
             tally.switches += 1
-        time.sleep(0.4)
+            read_in(v1)
     finally:
         stop.set()
         for thread in threads:

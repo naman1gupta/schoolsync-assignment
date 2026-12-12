@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import pytest
 from fastapi import FastAPI, Query
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from app.api.errors import install_error_handlers
 from app.api.request_context import RequestContextMiddleware
+from app.services import versions as versions_service
 from tests.api.conftest import GV, key_headers, problem
 
 
@@ -42,10 +44,6 @@ def small_app() -> FastAPI:
     def create_thing(thing: Thing, limit: int = Query(default=100, ge=1, le=1000)) -> dict[str, int]:
         return {"limit": limit}
 
-    @app.get("/boom")
-    def boom() -> None:
-        raise RuntimeError("the database password is hunter2")
-
     app.add_middleware(RequestContextMiddleware)
     return app
 
@@ -68,9 +66,18 @@ def test_malformed_json_is_a_422_with_a_path() -> None:
     assert body["errors"][0]["path"].startswith("body")
 
 
-def test_500_has_no_stack_trace(logs: Callable[[], list[dict[str, Any]]]) -> None:
-    with TestClient(small_app()) as client:
-        response = client.get("/boom")
+def test_500_has_no_stack_trace(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, logs: Callable[[], list[dict[str, Any]]]
+) -> None:
+    """Through the real app (create_app: its middleware, tenancy and handlers), a service that fails unexpectedly
+    answers a 500 problem with no trace; the trace goes to the log with the request_id."""
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("the database password is hunter2")
+
+    monkeypatch.setattr(versions_service, "list_versions", boom)
+
+    response = client.get(f"/v1/tenants/{GV}/datasets/students/versions", headers=key_headers(GV))
     body = problem(response, 500, "internal_error")
 
     assert "Traceback" not in response.text
