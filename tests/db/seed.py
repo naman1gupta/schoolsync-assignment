@@ -7,9 +7,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.api.schemas import SuggestionResult
 from app.config import ROOT
 from app.db import clean, datasets
+from app.domain.design import parse_approval, parse_suggestion
+from app.schemas import SuggestionResult
 from app.services import suggestions
 from scripts.demo_suggestions import term1_fixes
 from tests.db.building import Service
@@ -30,10 +31,10 @@ def approve_with_fixes(seeded: Service, stem: str) -> tuple[str, str, int, Sugge
     result)."""
     tenant, body = seed_design(stem)
     dataset = body["dataset"]
-    result = suggestions.create(seeded.pool, tenant, json.dumps(body).encode())
+    result = suggestions.create(seeded.pool, tenant, parse_suggestion(body, tenant))
     if result.decision != "approved":
         approval = {"approved_by": "tests", "columns": term1_fixes().get((tenant, dataset), [])}
-        result = suggestions.approve(seeded.pool, tenant, result.suggestion_id, json.dumps(approval).encode())
+        result = suggestions.approve(seeded.pool, tenant, result.suggestion_id, parse_approval(approval))
     assert result.decision == "approved", result.checks
     assert result.version is not None
     return tenant, dataset, result.version, result

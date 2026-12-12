@@ -10,12 +10,13 @@ from typing import Any
 import psycopg
 import pytest
 
-from app.api.errors import Problem
+from app.api.problem_codes import PROBLEM_CODES
 from app.db import activation as repo
 from app.db import builds as build_sql
 from app.db.builds import live_tables
 from app.domain.design import Meaning
 from app.services import activation
+from app.services.errors import ServiceError
 from app.worker import Worker
 from tests.db.building import GV, Service, column
 
@@ -48,8 +49,13 @@ def activate(service: Service, version: int, dataset: str = DS, **settings: Any)
     return activation.activate(service.pool, GV, dataset, version, chosen).active_version
 
 
-def refused(service: Service, version: int, dataset: str = DS, **settings: Any) -> Problem:
-    with pytest.raises(Problem) as caught:
+def status_of(error: ServiceError) -> int | None:
+    """The HTTP status the API answers this refusal with (app/api/problem_codes.py)."""
+    return PROBLEM_CODES[error.code].status
+
+
+def refused(service: Service, version: int, dataset: str = DS, **settings: Any) -> ServiceError:
+    with pytest.raises(ServiceError) as caught:
         activate(service, version, dataset, **settings)
     return caught.value
 
@@ -124,7 +130,7 @@ def test_refused_when_a_loaded_row_would_be_rejected(service: Service) -> None:
 
     problem = refused(service, v2)
 
-    assert (problem.status, problem.code) == (409, "activation_loses_rows")
+    assert (status_of(problem), problem.code) == (409, "activation_loses_rows")
     assert problem.extra["rows_lost"] == 1
     assert problem.extra["rows"] == [
         {"source_file": "test.csv", "source_row": 7, "column": "Marks", "reason": "cannot_convert"}
@@ -226,10 +232,10 @@ def test_rolling_back_a_first_activation_is_409(service: Service) -> None:
     _, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
     assert activate(service, v2) == v2
 
-    with pytest.raises(Problem) as caught:
+    with pytest.raises(ServiceError) as caught:
         rollback(service, v2)
 
-    assert (caught.value.status, caught.value.code) == (409, "nothing_to_roll_back")
+    assert (status_of(caught.value), caught.value.code) == (409, "nothing_to_roll_back")
     assert f"No version of dataset 'marks' was active before version {v2}" in caught.value.detail
     assert (active(service), stack(service)) == (v2, [v2])
 
@@ -337,7 +343,7 @@ def test_timeout_answers_503_and_a_retry_switches(service: Service) -> None:
     first = refused(service, v2, activation_timeout_s=0.2)
     again = refused(service, v2, activation_timeout_s=0.2)
 
-    assert (first.status, first.code, first.headers) == (503, "activation_timeout", {"Retry-After": "5"})
+    assert (status_of(first), first.code, first.headers) == (503, "activation_timeout", {"Retry-After": "5"})
     assert first.extra["job_id"] == again.extra["job_id"] == jobs_of(service, v2)[0][0]
     assert len(jobs_of(service, v2)) == 1
     assert active(service) == v1
@@ -360,7 +366,7 @@ def test_a_failed_build_is_409_naming_the_job(
     problem = refused(fast, v1)
 
     ((job_id, status),) = jobs_of(fast, v1)
-    assert (problem.status, problem.code, status) == (409, "build_failed", "failed")
+    assert (status_of(problem), problem.code, status) == (409, "build_failed", "failed")
     assert problem.extra["job_id"] == job_id
     assert problem.extra["error"] == fast.job(job_id)["error"]
     assert "internal detail" not in problem.detail
@@ -472,8 +478,8 @@ def test_an_activation_that_keeps_finding_changes_stops_at_its_deadline(
 
     assert not thread.is_alive(), "activate never gave up"
     (error,) = outcome
-    assert isinstance(error, Problem)
-    assert (error.status, error.code) == (503, "activation_timeout")
+    assert isinstance(error, ServiceError)
+    assert (status_of(error), error.code) == (503, "activation_timeout")
     assert "kept changing" in error.detail
 
 

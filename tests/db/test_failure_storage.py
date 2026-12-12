@@ -3,11 +3,11 @@ values per check, none for a column that never appears, and the counts stay exac
 
 from __future__ import annotations
 
-import json
 import time
 import tracemalloc
 from collections import Counter
 
+from app.domain.design import parse_suggestion
 from app.services import suggestions
 from tests.db.building import Service
 from tests.db.seed import seed_design
@@ -46,7 +46,7 @@ def test_absent_required_columns_store_nothing_and_every_check_stays_within_the_
     tracemalloc.start()
     started = time.perf_counter()
     try:
-        result = suggestions.create(seeded.pool, tenant, json.dumps(body).encode(), store_limit=LIMIT)
+        result = suggestions.create(seeded.pool, tenant, parse_suggestion(body, tenant), store_limit=LIMIT)
         seconds = time.perf_counter() - started
         peak_mb = tracemalloc.get_traced_memory()[1] / 2**20
     finally:

@@ -36,14 +36,13 @@ import psycopg
 from psycopg import errors
 from psycopg_pool import ConnectionPool
 
-from app.api.body import parse_json
-from app.api.errors import Problem, not_found
-from app.api.schemas import BuildStarted, JobOut
 from app.config import Settings
 from app.db import activation, builds, datasets, jobs, versions
 from app.db.jobs import Claim
-from app.domain.design import Column, is_dataset_name, json_integer
+from app.domain.design import Column, is_dataset_name
 from app.logging import job_context
+from app.schemas import BuildStarted, JobOut
+from app.services.errors import ServiceError, not_found
 
 logger = logging.getLogger("schoolsync.builds")
 
@@ -65,39 +64,17 @@ class Superseded(BuildFailed):
 # -- the API side -----------------------------------------------------------------------------------------------
 
 
-def _unknown_version(dataset: str, version: int, tenant: str) -> Problem:
+def _unknown_version(dataset: str, version: int, tenant: str) -> ServiceError:
     return not_found(
         f"Dataset {dataset!r} has no version {version}. "
         f"GET /v1/tenants/{tenant}/datasets/{dataset}/versions lists the versions it has."
     )
 
 
-def _version_from(body: bytes) -> int:
-    """{"version": integer}. An integer is what JSON Schema calls one: 3 or 3.0, but not 3.5, "3" or true (A36)."""
-    payload = parse_json(body)
-    problem = None
-    if not isinstance(payload, dict):
-        problem = ("body", "must be a JSON object with an integer version")
-    elif "version" not in payload or payload["version"] is None:
-        problem = ("body.version", "is required")
-    else:
-        version = json_integer(payload["version"])
-        if version is None:
-            problem = ("body.version", "must be an integer")
-        else:
-            return version
-    path, message = problem
-    raise Problem(
-        "invalid_request",
-        'Send {"version": <integer>}, the version to build.',
-        extra={"errors": [{"path": path, "message": message}]},
-    )
-
-
-def start(pool: ConnectionPool, tenant: str, dataset: str, body: bytes) -> BuildStarted:
-    """POST .../builds: queue a build of a saved version. 422 for a bad body, then 404 for an unknown dataset or
-    version. The job runs in the background; GET /jobs/{job_id} follows it."""
-    version = _version_from(body)
+def start(pool: ConnectionPool, tenant: str, dataset: str, version: int) -> BuildStarted:
+    """POST .../builds, with the body already parsed (the route answers 422 for a bad one): queue a build of a saved
+    version, or 404 for an unknown dataset or version. The job runs in the background; GET /jobs/{job_id} follows
+    it."""
     if not is_dataset_name(dataset):
         raise _unknown_version(dataset, version, tenant)
     with pool.connection() as conn:

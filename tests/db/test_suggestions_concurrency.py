@@ -20,13 +20,14 @@ import pytest
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from app.api.errors import Problem
-from app.api.schemas import SuggestionResult
+from app.api.problem_codes import PROBLEM_CODES
 from app.config import Settings
 from app.db.pool import open_pool
-from app.domain.design import columns_from_json
+from app.domain.design import Approval, Suggestion, columns_from_json, parse_approval, parse_suggestion
 from app.domain.versioning import design_hash, diff
+from app.schemas import SuggestionResult
 from app.services import suggestions as service
+from app.services.errors import ServiceError
 
 GV = "green_valley"
 DATASET = "marks"
@@ -52,8 +53,13 @@ def nested(k: int) -> list[dict[str, Any]]:
     return [column("Code", "student_id", empty=False, pid=True), *(column(*spec) for spec in OPTIONAL[:k])]
 
 
-def body(columns: Sequence[dict[str, Any]], dataset: str = DATASET) -> bytes:
-    return json.dumps({"dataset": dataset, "columns": list(columns)}).encode()
+def body(columns: Sequence[dict[str, Any]], dataset: str = DATASET) -> Suggestion:
+    """A suggestion as the route hands it to the service: parsed (through JSON, as a client would send it)."""
+    return parse_suggestion(json.loads(json.dumps({"dataset": dataset, "columns": list(columns)})), GV)
+
+
+def approval_by(person: str) -> Approval:
+    return parse_approval({"approved_by": person})
 
 
 @pytest.fixture
@@ -97,16 +103,16 @@ def assert_a_true_chain(url: str) -> list[tuple[int, str, list[Any], str]]:
     return saved
 
 
-def in_parallel(calls: Sequence[Callable[[], SuggestionResult]]) -> list[SuggestionResult | Problem]:
-    """Start every call at the same moment, each on its own thread; a Problem it raises is its result."""
+def in_parallel(calls: Sequence[Callable[[], SuggestionResult]]) -> list[SuggestionResult | ServiceError]:
+    """Start every call at the same moment, each on its own thread; a ServiceError it raises is its result."""
     barrier = threading.Barrier(len(calls))
 
-    def run(call: Callable[[], SuggestionResult]) -> SuggestionResult | Problem:
+    def run(call: Callable[[], SuggestionResult]) -> SuggestionResult | ServiceError:
         barrier.wait()
         try:
             return call()
-        except Problem as problem:
-            return problem
+        except ServiceError as error:
+            return error
 
     with ThreadPoolExecutor(len(calls)) as executor:
         return list(executor.map(run, calls))
@@ -171,14 +177,14 @@ def test_one_suggestion_approved_twice_at_once_is_saved_once(pool: ConnectionPoo
     service.create(pool, GV, body(nested(1)))
     id_change = [column("Code", "student_id", empty=False), column("House", "house", pid=True)]
     suggestion_id = needs_review(pool, id_change).suggestion_id
-    approval = json.dumps({"approved_by": "tests"}).encode()
+    approval = approval_by("tests")
 
     results = in_parallel([lambda: service.approve(pool, GV, suggestion_id, approval)] * 4)
 
     approved = [r for r in results if isinstance(r, SuggestionResult)]
-    refused = [r for r in results if isinstance(r, Problem)]
+    refused = [r for r in results if isinstance(r, ServiceError)]
     assert [(r.decision, r.version) for r in approved] == [("approved", 2)]
-    assert [(p.status, p.code) for p in refused] == [(409, "already_approved")] * 3
+    assert [(PROBLEM_CODES[e.code].status, e.code) for e in refused] == [(409, "already_approved")] * 3
     assert len(assert_a_true_chain(migrated_db)) == 2
 
 
@@ -191,7 +197,7 @@ def test_different_approvals_at_once_keep_a_true_chain(pool: ConnectionPool, mig
         )
         for moved in ("House", "Remarks", "Room")
     ]
-    approval = json.dumps({"approved_by": "tests"}).encode()
+    approval = approval_by("tests")
 
     results = in_parallel([lambda p=p: service.approve(pool, GV, p.suggestion_id, approval) for p in pending])  # type: ignore[misc]
 
@@ -231,7 +237,7 @@ def test_each_check_run_keeps_its_own_failures(pool: ConnectionPool, migrated_db
     assert list(run_1) == [1]
     assert [(f[1], f[4], f[6]) for f in run_1[1]] == [("leading_zeros", n, f"00{n}") for n in range(1, 6)]
 
-    done = service.approve(pool, GV, suggestion.suggestion_id, json.dumps({"approved_by": "tests"}).encode())
+    done = service.approve(pool, GV, suggestion.suggestion_id, approval_by("tests"))
 
     assert done.decision == "approved"
     runs = failures_by_run(migrated_db, suggestion.suggestion_id)

@@ -16,6 +16,7 @@ from psycopg_pool import ConnectionPool
 from app.config import Settings
 from app.db import jobs
 from app.db.jobs import Claim
+from app.domain.design import parse_approval, parse_suggestion
 from app.services import builds, rows, suggestions
 
 GV = "green_valley"
@@ -62,11 +63,11 @@ class Service:
         overrides: list[dict[str, Any]] | None = None,
     ) -> int:
         """Suggest, approve if a person is needed, and return the saved version."""
-        body = json.dumps({"dataset": dataset, "columns": columns}).encode()
-        result = suggestions.create(self.pool, tenant, body)
+        suggestion = parse_suggestion(json.loads(json.dumps({"dataset": dataset, "columns": columns})), tenant)
+        result = suggestions.create(self.pool, tenant, suggestion)
         if result.decision != "approved":
             approval = {"approved_by": "tests", "columns": overrides or []}
-            result = suggestions.approve(self.pool, tenant, result.suggestion_id, json.dumps(approval).encode())
+            result = suggestions.approve(self.pool, tenant, result.suggestion_id, parse_approval(approval))
         assert result.decision == "approved", result
         assert result.version is not None
         return result.version
@@ -81,7 +82,7 @@ class Service:
         return self._conn
 
     def queue(self, dataset: str, version: int, tenant: str = GV) -> str:
-        return builds.start(self.pool, tenant, dataset, json.dumps({"version": version}).encode()).job_id
+        return builds.start(self.pool, tenant, dataset, version).job_id
 
     def claim(self, conn: psycopg.Connection | None = None) -> Claim | None:
         return jobs.claim(
@@ -111,8 +112,9 @@ class Service:
     def rows_page(
         self, dataset: str, version: int | None = None, limit: int = 1000, cursor: str | None = None, tenant: str = GV
     ) -> dict[str, Any]:
-        response = rows.rows(self.pool, tenant, dataset, version=version, limit=limit, cursor=cursor)
-        page: dict[str, Any] = json.loads(bytes(response.body))
+        page: dict[str, Any] = json.loads(
+            rows.rows(self.pool, tenant, dataset, version=version, limit=limit, cursor=cursor)
+        )
         return page
 
     def all_rows(self, dataset: str, version: int | None = None, limit: int = 1000, tenant: str = GV) -> Iterator[dict]:

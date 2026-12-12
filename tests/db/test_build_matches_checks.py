@@ -16,15 +16,14 @@ Two sets of designs:
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 
 import psycopg
 import pytest
 
-from app.api.schemas import CheckResultOut
 from app.db import builds as build_sql
 from app.domain.design import parse_suggestion
+from app.schemas import CheckResultOut
 from app.services import suggestions
 from app.services.versions import get_version
 from tests.db.building import Service
@@ -61,7 +60,7 @@ def counted(rejected: list[Rejected], id_columns: set[str], expected: Counts) ->
 @pytest.mark.parametrize("stem", SEED_DESIGNS)
 def test_the_build_sql_rejects_what_the_suggestion_as_written_counted(seeded: Service, stem: str) -> None:
     tenant, body = seed_design(stem)
-    result = suggestions.create(seeded.pool, tenant, json.dumps(body).encode())
+    result = suggestions.create(seeded.pool, tenant, parse_suggestion(body, tenant))
     missing = {check.column for check in result.checks if check.check == "column_exists" and not check.passed}
     columns = [c for c in parse_suggestion(body, tenant).columns if c.source_name not in missing]
 

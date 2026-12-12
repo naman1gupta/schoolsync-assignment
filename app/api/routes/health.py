@@ -9,7 +9,7 @@ from fastapi import APIRouter
 
 from app.api.deps import Pool
 from app.api.errors import Problem
-from app.api.schemas import Health
+from app.schemas import Health
 
 router = APIRouter()
 logger = logging.getLogger("schoolsync.health")

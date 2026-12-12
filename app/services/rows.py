@@ -18,10 +18,7 @@ import json
 
 import psycopg
 from psycopg_pool import ConnectionPool
-from starlette.responses import Response
 
-from app.api.errors import Problem, invalid_cursor, not_found
-from app.api.schemas import RejectedItem, RejectedPage
 from app.db import clean, datasets, raw_records, versions
 from app.domain.cursors import (
     InvalidCursor,
@@ -32,26 +29,28 @@ from app.domain.cursors import (
     encode_cursor,
 )
 from app.domain.design import is_dataset_name
+from app.schemas import RejectedItem, RejectedPage
+from app.services.errors import ServiceError, invalid_cursor, not_found
 
 
-def _no_dataset(dataset: str) -> Problem:
+def _no_dataset(dataset: str) -> ServiceError:
     return not_found(
         f"There are no raw rows and no saved versions for dataset {dataset!r}. "
         "Check the name, or load the dataset's rows first."
     )
 
 
-def _unknown_version(tenant: str, dataset: str, version: int) -> Problem:
+def _unknown_version(tenant: str, dataset: str, version: int) -> ServiceError:
     return not_found(
         f"Dataset {dataset!r} has no version {version}. "
         f"GET /v1/tenants/{tenant}/datasets/{dataset}/versions lists the versions it has."
     )
 
 
-def not_built(tenant: str, dataset: str, version: int | None) -> Problem:
+def not_built(tenant: str, dataset: str, version: int | None) -> ServiceError:
     what = f"Version {version} of dataset {dataset!r} has" if version is not None else f"Dataset {dataset!r} has"
     which = version if version is not None else "<version>"
-    return Problem(
+    return ServiceError(
         "not_built",
         f"{what} no completed build yet. Build it with POST /v1/tenants/{tenant}/datasets/{dataset}/builds "
         f'{{"version": {which}}}, wait for the job to succeed, then read again.',
@@ -90,7 +89,9 @@ def _resolve(conn: psycopg.Connection, tenant: str, dataset: str, version: int |
 
 def rows(
     pool: ConnectionPool, tenant: str, dataset: str, *, version: int | None, limit: int, cursor: str | None
-) -> Response:
+) -> bytes:
+    """One page of clean rows as a JSON body, rendered by PostgreSQL (decimals keep every digit); the route sends
+    these bytes as they are."""
     after = None
     if cursor is not None:
         try:
@@ -125,7 +126,7 @@ def rows(
             "}",
         ]
     )
-    return Response(body.encode("utf-8"), media_type="application/json")
+    return body.encode("utf-8")
 
 
 def rejected(

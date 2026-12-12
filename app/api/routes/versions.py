@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from app.api.deps import AppSettings, Pool, Tenant, tenant_context
-from app.api.schemas import ActiveVersion, VersionDetail, VersionList
+from app.schemas import ActiveVersion, VersionDetail, VersionList
 from app.services import activation
 from app.services import versions as service
 

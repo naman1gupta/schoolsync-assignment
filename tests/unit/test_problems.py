@@ -16,6 +16,7 @@ from app.api.errors import PROBLEM_MEDIA_TYPE, Problem, not_found, problem_body,
 from app.api.problem_codes import PROBLEM_CODES
 from app.config import ROOT
 from app.logging import request_id_var
+from app.services.errors import ServiceError
 
 
 def test_problem_body_has_the_standard_members_and_the_request_id() -> None:
@@ -84,6 +85,17 @@ def test_a_problem_without_a_detail_says_the_codes_next_step(detail: str | None)
 def test_an_unregistered_code_is_refused() -> None:
     with pytest.raises(KeyError):
         Problem("made_up")
+
+
+def test_a_service_error_becomes_the_same_problem() -> None:
+    """Services raise ServiceError and know nothing of HTTP; the API keeps its code, detail, headers and members."""
+    error = ServiceError("activation_timeout", "Retry in a few seconds.", headers={"Retry-After": "5"}, extra={"n": 1})
+
+    problem = Problem.from_service(error)
+
+    assert (problem.status, problem.code, problem.detail) == (503, "activation_timeout", "Retry in a few seconds.")
+    assert (problem.headers, problem.extra) == ({"Retry-After": "5"}, {"n": 1})
+    assert Problem.from_service(ServiceError("not_found")).detail == PROBLEM_CODES["not_found"].next_step
 
 
 def test_only_http_error_takes_a_status() -> None:
@@ -162,8 +174,17 @@ def _codes(argument: ast.expr | None, site: Site, depth: int = 0) -> Iterator[tu
         yield from _codes(_argument(caller.call, parameters.index(argument.id), argument.id), caller, depth + 1)
 
 
+RAISERS = ("Problem", "ServiceError")
+"""The web layer raises Problem; services raise ServiceError (app/services/errors.py), which the API maps to one."""
+
+
+def _raise_sites() -> Iterator[Site]:
+    for name in RAISERS:
+        yield from _calls(name)
+
+
 def _raised() -> list[tuple[str, str]]:
-    return [found for site in _calls("Problem") for found in _codes(_argument(site.call, 0, "code"), site)]
+    return [found for site in _raise_sites() for found in _codes(_argument(site.call, 0, "code"), site)]
 
 
 def test_every_problem_raised_in_app_uses_a_registered_code() -> None:
@@ -181,7 +202,7 @@ def test_every_literal_detail_is_a_sentence() -> None:
     """A detail written at the raise site is not empty and ends a sentence. (A detail the AST can't read, or none at
     all, falls back to the code's next step at runtime: test_a_problem_without_a_detail_says_the_codes_next_step.)"""
     bad = []
-    for site in _calls("Problem"):
+    for site in _raise_sites():
         detail = _argument(site.call, 1, "detail")
         if isinstance(detail, ast.Constant) and not (isinstance(detail.value, str) and detail.value.strip()):
             bad.append(f"{site.path}:{site.line}")

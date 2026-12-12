@@ -25,12 +25,11 @@ import psycopg
 from psycopg import sql
 from psycopg_pool import ConnectionPool
 
-from app.api.body import parse_json
-from app.api.errors import Problem, invalid_design, not_found
-from app.api.schemas import JoinCheckOut
 from app.db import clean, datasets, raw_records, versions
-from app.domain.design import Column, InvalidDesign, is_dataset_name
-from app.domain.joins import JoinRequest, JoinSide, judge, parse_join_request
+from app.domain.design import Column, is_dataset_name
+from app.domain.joins import JoinRequest, JoinSide, judge
+from app.schemas import JoinCheckOut
+from app.services.errors import ServiceError, not_found
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +54,7 @@ class _Side:
         return next((column for column in self.columns or () if column.meaning == self.asked.column), None)
 
 
-def _unknown(tenant: str, name: str, side: JoinSide) -> Problem:
+def _unknown(tenant: str, name: str, side: JoinSide) -> ServiceError:
     if side.version is None:
         return not_found(
             f"{name}: there are no raw rows and no saved versions for dataset {side.dataset!r}. Check the name, or "
@@ -86,8 +85,8 @@ def _resolve(conn: psycopg.Connection, tenant: str, name: str, side: JoinSide) -
     return _Side(name, side, dataset_id, version, saved.columns, built)
 
 
-def _invalid_join(errors: list[dict[str, str]]) -> Problem:
-    return Problem("invalid_join", " ".join(error["message"] for error in errors), extra={"errors": errors})
+def _invalid_join(errors: list[dict[str, str]]) -> ServiceError:
+    return ServiceError("invalid_join", " ".join(error["message"] for error in errors), extra={"errors": errors})
 
 
 def _check_columns(sides: tuple[_Side, _Side]) -> tuple[Column, Column] | None:
@@ -128,7 +127,7 @@ def _check_columns(sides: tuple[_Side, _Side]) -> tuple[Column, Column] | None:
     return left, right
 
 
-def _not_built(tenant: str, side: _Side) -> Problem:
+def _not_built(tenant: str, side: _Side) -> ServiceError:
     dataset = side.asked.dataset
     if side.version is None:
         what = f"{side.name}: dataset {dataset!r} has no completed build, and no version was named."
@@ -136,7 +135,7 @@ def _not_built(tenant: str, side: _Side) -> Problem:
     else:
         what = f"{side.name}: version {side.version} of dataset {dataset!r} has no completed build yet."
         build = f'POST /v1/tenants/{tenant}/datasets/{dataset}/builds {{"version": {side.version}}}'
-    return Problem("not_built", f"{what} Build it with {build}, wait for the job to succeed, then check again.")
+    return ServiceError("not_built", f"{what} Build it with {build}, wait for the job to succeed, then check again.")
 
 
 def _table(side: _Side) -> sql.Composable:
@@ -145,11 +144,8 @@ def _table(side: _Side) -> sql.Composable:
     return clean.clean_table(side.dataset_id, side.version)
 
 
-def check(pool: ConnectionPool, tenant: str, body: bytes) -> JoinCheckOut:
-    try:
-        request: JoinRequest = parse_join_request(parse_json(body))
-    except InvalidDesign as error:
-        raise invalid_design(error, "invalid_request", "join check") from None
+def check(pool: ConnectionPool, tenant: str, request: JoinRequest) -> JoinCheckOut:
+    """POST /joins/check, with the body already parsed (app.domain.joins.parse_join_request)."""
     with pool.connection() as conn:
         sides = (_resolve(conn, tenant, "left", request.left), _resolve(conn, tenant, "right", request.right))
         columns = _check_columns(sides)

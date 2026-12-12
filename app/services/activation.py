@@ -33,8 +33,6 @@ import psycopg
 from psycopg import errors
 from psycopg_pool import ConnectionPool
 
-from app.api.errors import Problem, not_found
-from app.api.schemas import ActiveVersion
 from app.config import Settings
 from app.db import activation, datasets, jobs, versions
 from app.db.activation import BuildRecord, LostRow, Totals
@@ -42,6 +40,8 @@ from app.db.builds import live_tables
 from app.db.jobs import Job
 from app.domain.activation import compared_meanings, compares_students
 from app.domain.design import Column, is_dataset_name
+from app.schemas import ActiveVersion
+from app.services.errors import ServiceError, not_found
 
 logger = logging.getLogger("schoolsync.activation")
 
@@ -137,7 +137,7 @@ def _fresh_build(
                 )
         job = _wait(pool, tenant, job_id, deadline, settings)
         if job.status == "failed":
-            raise Problem(
+            raise ServiceError(
                 "build_failed",
                 f"Version {target.version} of dataset {target.dataset!r} has to be built before it can be activated, "
                 f"and its build failed (job {job.job_id}): {job.error} Fix the cause, then activate again.",
@@ -160,8 +160,8 @@ def _wait(pool: ConnectionPool, tenant: str, job_id: uuid.UUID, deadline: float,
         time.sleep(min(settings.job_poll_s, left))
 
 
-def _timeout(why: str, job_id: uuid.UUID | None) -> Problem:
-    return Problem(
+def _timeout(why: str, job_id: uuid.UUID | None) -> ServiceError:
+    return ServiceError(
         "activation_timeout",
         f"The version isn't active yet: {why} Send the same request again in a few seconds; the build keeps running, "
         "and a retry switches once it is done.",
@@ -202,13 +202,13 @@ def _compare(
     return _Compared(active, active_build, candidate_build)
 
 
-def _loses_rows(target: _Target, active: int, count: int, lost: Sequence[LostRow]) -> Problem:
+def _loses_rows(target: _Target, active: int, count: int, lost: Sequence[LostRow]) -> ServiceError:
     logger.info(
         "activation refused: rows would be lost",
         extra={"fields": {"dataset": target.dataset, "version": target.version, "active": active, "rows": count}},
     )
     rows = "a row" if count == 1 else f"{count:,} rows"
-    return Problem(
+    return ServiceError(
         "activation_loses_rows",
         f"Activating version {target.version} would drop {rows} that version {active} loads: version "
         f"{target.version} rejects {'it' if count == 1 else 'them'}. rows lists the first values it rejects. Keep "
@@ -224,7 +224,7 @@ def _loses_rows(target: _Target, active: int, count: int, lost: Sequence[LostRow
     )
 
 
-def _changes_totals(target: _Target, active: int, changed: Sequence[Totals]) -> Problem:
+def _changes_totals(target: _Target, active: int, changed: Sequence[Totals]) -> ServiceError:
     first = changed[0]
     column = first.meaning.value
     if first.sum_changed:
@@ -251,7 +251,7 @@ def _changes_totals(target: _Target, active: int, changed: Sequence[Totals]) -> 
             }
         },
     )
-    return Problem(
+    return ServiceError(
         "activation_changes_totals",
         f"Activating version {target.version} would change what version {active} reports: {what}{more}. Keep version "
         f"{active} active, or check the meaning and type of {column} in version {target.version}.",
@@ -300,7 +300,7 @@ def _under_lock(
     pool: ConnectionPool, target: _Target, deadline: float, settings: Settings, work: Callable[[psycopg.Connection], T]
 ) -> T:
     """Run `work` in one transaction under the dataset lock, trying again while the lock is busy (until `deadline`,
-    then a 503). A Problem raised by `work` rolls the transaction back and reaches the client."""
+    then a 503). A ServiceError raised by `work` rolls the transaction back and reaches the client."""
     attempt = 0
     while True:
         attempt += 1
@@ -340,7 +340,7 @@ def rollback(pool: ConnectionPool, tenant: str, dataset: str, version: int, sett
             raise _not_active(target, active)
         entries = activation.stack(conn, tenant, target.dataset_id)
         if len(entries) < 2:
-            raise Problem(
+            raise ServiceError(
                 "nothing_to_roll_back",
                 f"No version of dataset {dataset!r} was active before version {target.version}, so there is nothing "
                 "to roll back to. Activate another version instead.",
@@ -360,9 +360,9 @@ def rollback(pool: ConnectionPool, tenant: str, dataset: str, version: int, sett
     return ActiveVersion(dataset=dataset, active_version=below)
 
 
-def _not_active(target: _Target, active: int | None) -> Problem:
+def _not_active(target: _Target, active: int | None) -> ServiceError:
     which = "no version is active" if active is None else f"version {active} is"
-    return Problem(
+    return ServiceError(
         "not_active",
         f"Version {target.version} of dataset {target.dataset!r} is not the active version ({which}). Only the active "
         "version can be rolled back.",

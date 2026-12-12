@@ -27,16 +27,15 @@ from typing import Any, TypeVar
 import psycopg
 from psycopg_pool import ConnectionPool
 
-from app.api.body import parse_json
-from app.api.errors import Problem, invalid_cursor, invalid_design, not_found
-from app.api.schemas import FailureCounts, FailureItem, FailuresPage, SuggestionResult
 from app.db import check_failures, datasets, raw_records, suggestions, versions
 from app.db.raw_records import StreamStats
 from app.domain.checks import DEFAULT_STORE_LIMIT, CheckResult, Failure, run_checks
 from app.domain.cursors import FailuresCursor, InvalidCursor, decode_failures_cursor, encode_cursor
 from app.domain.decisions import Decision, approval_blockers, approved_changes, decide, review_reasons
-from app.domain.design import Column, InvalidDesign, apply_overrides, parse_approval, parse_suggestion, storable
+from app.domain.design import Approval, Column, InvalidDesign, Suggestion, apply_overrides, storable
 from app.domain.versioning import Change, design_hash, diff
+from app.schemas import FailureCounts, FailureItem, FailuresPage, SuggestionResult
+from app.services.errors import ServiceError, invalid_cursor, invalid_design, not_found
 
 logger = logging.getLogger("schoolsync.suggestions")
 
@@ -140,10 +139,10 @@ def _parsed(parse: Callable[[], _T], code: str, what: str) -> _T:
 
 
 def create(
-    pool: ConnectionPool, tenant: str, body: bytes, *, store_limit: int = DEFAULT_STORE_LIMIT
+    pool: ConnectionPool, tenant: str, suggestion: Suggestion, *, store_limit: int = DEFAULT_STORE_LIMIT
 ) -> SuggestionResult:
-    """POST /suggestions. 201 for every decision; the route sets the status. store_limit: FAILURES_STORED_PER_CHECK."""
-    suggestion = _parsed(lambda: parse_suggestion(parse_json(body), tenant), "invalid_suggestion", "suggestion")
+    """POST /suggestions, with the body already parsed (app.domain.design.parse_suggestion). 201 for every decision;
+    the route sets the status. store_limit: FAILURES_STORED_PER_CHECK."""
     run = run_checks_on_rows(pool, tenant, suggestion.dataset, suggestion.columns, store_limit)
     if run.rows == 0:
         raise not_found(
@@ -214,7 +213,7 @@ def create(
 # -- reading ----------------------------------------------------------------------------------------------------
 
 
-def _unknown_suggestion() -> Problem:
+def _unknown_suggestion() -> ServiceError:
     """The same 404 for an id that is not a UUID, one that doesn't exist, and another school group's."""
     return not_found("There is no suggestion with this id. Check the id the POST /suggestions response gave.")
 
@@ -265,7 +264,7 @@ def failures(
     One extra item is read to know whether another page follows, so next_cursor is null on the last page."""
     sid = _suggestion_id(suggestion_id)
     if column is not None and not storable(column):
-        raise Problem(
+        raise ServiceError(
             "invalid_request",
             "column must not contain NUL (U+0000) or an unpaired surrogate. Send a source column name.",
             extra={"errors": [{"path": "query.column", "message": "not a storable string"}]},
@@ -318,18 +317,15 @@ def failures(
 # -- approving --------------------------------------------------------------------------------------------------
 
 
-def _already_approved(version: int | None) -> Problem:
-    return Problem(
+def _already_approved(version: int | None) -> ServiceError:
+    return ServiceError(
         "already_approved",
         f"This suggestion is already approved and saved as version {version}. "
         "To change the design, send a new suggestion.",
     )
 
 
-def approve(
-    pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes, *, store_limit: int = DEFAULT_STORE_LIMIT
-) -> SuggestionResult:
-    """POST /suggestions/{id}/approve. `store_limit`: FAILURES_STORED_PER_CHECK."""
+def _approvable(pool: ConnectionPool, tenant: str, suggestion_id: str) -> suggestions.SuggestionRecord:
     sid = _suggestion_id(suggestion_id)
     with pool.connection() as conn:
         record = suggestions.get(conn, tenant, sid)
@@ -337,7 +333,27 @@ def approve(
         raise _unknown_suggestion()
     if record.decision == Decision.APPROVED:
         raise _already_approved(record.version)
-    approval = _parsed(lambda: parse_approval(parse_json(body)), "invalid_approval", "approval")
+    return record
+
+
+def check_approvable(pool: ConnectionPool, tenant: str, suggestion_id: str) -> None:
+    """404 for an unknown suggestion, then 409 if it is already approved. The route calls this before it parses the
+    body, so approve answers in its documented order (404, 409, then 422); approve() checks both again."""
+    _approvable(pool, tenant, suggestion_id)
+
+
+def approve(
+    pool: ConnectionPool,
+    tenant: str,
+    suggestion_id: str,
+    approval: Approval,
+    *,
+    store_limit: int = DEFAULT_STORE_LIMIT,
+) -> SuggestionResult:
+    """POST /suggestions/{id}/approve, with the body already parsed (app.domain.design.parse_approval). The
+    overrides are checked here, against the suggestion. `store_limit`: FAILURES_STORED_PER_CHECK."""
+    record = _approvable(pool, tenant, suggestion_id)
+    sid = record.suggestion_id
     columns = _parsed(lambda: apply_overrides(record.columns, approval.overrides), "invalid_approval", "approval")
 
     run = run_checks_on_rows(pool, tenant, record.dataset, columns, store_limit)
@@ -356,7 +372,7 @@ def approve(
         if current.decision == Decision.APPROVED:
             raise _already_approved(current.version)
         if (current.decision, current.run) != (record.decision, record.run):
-            raise Problem(
+            raise ServiceError(
                 "suggestion_changed",
                 "The suggestion changed while its checks ran again. Read it again, then approve it again.",
             )
@@ -420,7 +436,7 @@ def _blocked(
     checks: list[dict[str, Any]],
     blockers: Sequence[CheckResult],
     approved_by: str | None,
-) -> Problem:
+) -> ServiceError:
     """The 409 for an approval whose data checks still fail. Its `result` is what the checks say now; nothing is saved.
     The change is worked out against the latest version for the record only, without the lock: nothing acts on it."""
     with pool.connection() as conn:
@@ -450,7 +466,7 @@ def _blocked(
             "checks": checks,
         }
     )
-    return Problem(
+    return ServiceError(
         "approval_blocked",
         f"These data checks must pass before the suggestion can be approved: {', '.join(failing)}. "
         "Change the overrides (or fix the data), then approve again. Nothing was saved.",

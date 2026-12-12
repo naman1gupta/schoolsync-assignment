@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from psycopg_pool import ConnectionPool
 
-from app.api.errors import Problem, not_found
-from app.api.schemas import VersionDetail, VersionList, VersionSummary
 from app.db import datasets, raw_records, versions
 from app.domain.design import column_json, is_dataset_name
+from app.schemas import VersionDetail, VersionList, VersionSummary
+from app.services.errors import ServiceError, not_found
 
 
-def _no_dataset(dataset: str) -> Problem:
+def _no_dataset(dataset: str) -> ServiceError:
     return not_found(
         f"There are no raw rows and no saved versions for dataset {dataset!r}. "
         "Check the name, or load the dataset's rows first."

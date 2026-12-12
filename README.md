@@ -240,7 +240,8 @@ pytest, e.g. `PYTEST_ARGS="-k rollback"`) and `RUNS` (for `make bench`).
 flowchart LR
     client(["client"]) -->|"X-Api-Key"| tenancy["tenancy middleware<br/>app/api/tenancy.py"]
     tenancy --> routes["routes<br/>app/api/routes"]
-    routes --> services["services<br/>app/services"]
+    routes -->|"typed inputs"| services["services<br/>app/services"]
+    services -.->|"ServiceError → problem+json"| routes
     services --> domain["domain rules, pure<br/>app/domain"]
     services --> repos["repositories<br/>app/db"]
     worker["worker threads<br/>app/worker.py"] --> services
@@ -373,10 +374,11 @@ How the switch stays safe: [`docs/assumptions.md`](docs/assumptions.md) A2, A18,
 app/
   main.py, __main__.py   app factory (pool and worker lifecycle, middleware, handlers); python -m app
   config.py, logging.py  settings from the environment; JSON logs with request, tenant and job ids
-  api/                   tenancy middleware, problem+json errors and codes, schemas, thin routes
+  api/                   tenancy middleware, problem+json errors and codes, body parsing, thin routes
+  schemas.py             the contract's response models (pydantic), shared by routes and services
   domain/                pure rules, no I/O: casting, checks, decisions, versioning, joins, cursors, activation
   db/                    repositories (tenant-scoped, or keyed by an id resolved under the tenant), SQL casts, builds, jobs
-  services/              orchestration: suggestions, versions, builds, rows, joins, activation
+  services/              orchestration, no web layer: typed inputs in, ServiceError (services/errors.py) out
   worker.py              the Postgres-backed job runner
 migrations/              Alembic, raw SQL
 scripts/                 bench, demo, public-test runner, test and reset helpers

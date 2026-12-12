@@ -11,11 +11,10 @@ numbers don't rest on the SQL alone.
 
 from __future__ import annotations
 
-import json
-
 from psycopg import sql
 
 from app.db import clean, datasets
+from app.domain.joins import parse_join_request
 from app.services import joins
 from tests.db.building import Service
 from tests.db.seed import built
@@ -29,7 +28,7 @@ def check(seeded: Service, tenant: str, left: str, right: str) -> tuple[dict[str
         "left": {"dataset": left_dataset, "column": "student_id"},
         "right": {"dataset": right_dataset, "column": "student_id"},
     }
-    result = joins.check(seeded.pool, left_tenant, json.dumps(body).encode()).model_dump()
+    result = joins.check(seeded.pool, left_tenant, parse_join_request(body)).model_dump()
 
     tables = []
     for dataset, version in ((left_dataset, left_version), (right_dataset, right_version)):

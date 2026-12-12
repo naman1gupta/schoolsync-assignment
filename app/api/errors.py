@@ -1,7 +1,9 @@
 """Every error is application/problem+json (RFC 9457): type, title, status, detail, plus request_id.
 
-- `Problem` is the exception our own code raises. It names a code from app/api/problem_codes.py, which gives its
+- `Problem` is the exception the web layer raises. It names a code from app/api/problem_codes.py, which gives its
   status and title; the raise site gives the detail (what happened, and what to do next).
+- Services raise `app.services.errors.ServiceError` (a code, a detail, headers, extension members) and know nothing
+  of HTTP; the handler here turns one into the same problem.
 - `install_error_handlers` turns framework errors into problems too: 404 and 405 from routing, 422 from request
   validation (with an `errors` list of field paths), and anything unexpected (a 500 with no trace; the trace goes
   to the log). See assumption A22.
@@ -20,8 +22,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, Response
 
 from app.api.problem_codes import PROBLEM_CODES
-from app.domain.design import InvalidDesign
 from app.logging import request_id_var
+from app.services.errors import ServiceError
 
 PROBLEM_TYPE_BASE = "https://schoolsync.dev/problems/"
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -71,6 +73,11 @@ class Problem(Exception):  # noqa: N818  (it is the problem document itself, not
         self.headers = dict(headers or {})
         self.extra = dict(extra or {})
 
+    @classmethod
+    def from_service(cls, error: ServiceError) -> Problem:
+        """The problem a service's refusal becomes: same code, detail, headers and extension members."""
+        return cls(error.code, error.detail, headers=error.headers, extra=error.extra)
+
     def response(self) -> JSONResponse:
         body = problem_body(self.status, self.code, self.title, self.detail, request_id_var.get(), self.extra)
         return JSONResponse(body, status_code=self.status, headers=self.headers, media_type=PROBLEM_MEDIA_TYPE)
@@ -89,25 +96,6 @@ def not_found(detail: str | None = None) -> Problem:
     return Problem("not_found", detail)
 
 
-def invalid_design(error: InvalidDesign, code: str, what: str) -> Problem:
-    """A 422 listing every rule the body breaks, each as {path, message}, the shape FastAPI's own 422s use."""
-    errors = [{"path": _field_path(("body", *item.path)), "message": item.message} for item in error.errors]
-    rules = "a rule" if len(errors) == 1 else f"{len(errors)} rules"
-    return Problem(
-        code,
-        f"The {what} breaks {rules}. Fix the fields listed in errors and send it again.",
-        extra={"errors": errors},
-    )
-
-
-def invalid_cursor(reason: str) -> Problem:
-    return Problem(
-        "invalid_cursor",
-        f"The cursor can't be used here ({reason}). Send the next_cursor of the previous page unchanged, "
-        "or leave cursor out to start from the first page.",
-    )
-
-
 def internal_error() -> Problem:
     return Problem("internal_error")
 
@@ -121,6 +109,10 @@ def _field_path(location: Sequence[Any]) -> str:
 
 async def _handle_problem(_request: Request, exc: Exception) -> Response:
     return cast(Problem, exc).response()
+
+
+async def _handle_service_error(_request: Request, exc: Exception) -> Response:
+    return Problem.from_service(cast(ServiceError, exc)).response()
 
 
 async def _handle_http_exception(request: Request, exc: Exception) -> Response:
@@ -167,6 +159,7 @@ async def _handle_unexpected(_request: Request, exc: Exception) -> Response:
 
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(Problem, _handle_problem)
+    app.add_exception_handler(ServiceError, _handle_service_error)
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(Exception, _handle_unexpected)

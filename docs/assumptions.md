@@ -457,16 +457,20 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
 
 ### A30. Reading request bodies
 - **Decision.**
-  - A suggestion or approval body is read as bytes (`app/api/body.py`) and parsed in the service, not by FastAPI.
+  - A request body is read as bytes (`app/api/body.py`) and parsed by the route, not by FastAPI's models: JSON
+    first, then the domain's parser (`parse_suggestion`, `parse_approval`, `parse_join_request`), which reports
+    every broken rule. The service receives the typed input.
   - More than 1 MiB is a 413 `body_too_large`, decided from `Content-Length` when it is sent and while reading
     otherwise. The largest real suggestion is about 2 KB.
   - An empty body, bytes that aren't UTF-8, invalid JSON, `NaN` or `Infinity`, and nesting deep enough to exhaust
     the parser are each a 422 `invalid_request` with `errors: [{"path": "body", ...}]`.
   - `Content-Type` is not enforced: the body is JSON by contract, whatever the header says.
-  - On approve, the body is parsed only after the 404 (unknown suggestion) and the 409 (already approved), the
-    order asked for. Tenancy (401, 404) still comes before everything (A14).
-- **Why.** Parsing in the service lets approve answer 404 and 409 before it looks at a body, which FastAPI's own
-  parsing would not allow. `NaN` is not JSON (RFC 8259), and Python would otherwise accept it as a confidence. A 415
+  - On approve, the route asks the service for the 404 (unknown suggestion) and the 409 (already approved) before
+    it parses the body, the order asked for; approve checks both again under its lock. Overrides naming an unknown
+    column are a 422 from the service, since only the suggestion knows its columns. Tenancy (401, 404) still comes
+    before everything (A14).
+- **Why.** Parsing in the route, with the order chosen there, lets approve answer 404 and 409 before it looks at a
+  body, which FastAPI's own parsing would not allow, and keeps the services free of the web layer. `NaN` is not JSON (RFC 8259), and Python would otherwise accept it as a confidence. A 415
   for a missing header would only fail a client that sent a correct body, with a status the contract doesn't list.
 - **Pinned by.** `tests/api/test_suggestions.py::test_a_body_over_the_limit_is_413`,
   `::test_an_invalid_body_is_422` (cases `an empty body`, `not JSON`, `not UTF-8`, `NaN, which JSON doesn't

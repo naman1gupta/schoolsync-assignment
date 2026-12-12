@@ -27,6 +27,11 @@ FORBIDDEN_IN_DOMAIN = (
 )
 
 
+# app/services and the worker hold the use cases: they raise ServiceError and return plain values or the contract's
+# models (app/schemas.py), and never touch the web layer, so they run the same from a route, the worker or a test.
+FORBIDDEN_IN_SERVICES = ("fastapi", "starlette", "app.api", "app.main")
+
+
 def imported_modules(source: str) -> set[str]:
     modules: set[str] = set()
     for node in ast.walk(ast.parse(source)):
@@ -44,6 +49,18 @@ def test_domain_imports_no_io() -> None:
         for module in imported_modules(path.read_text(encoding="utf-8"))
         if any(module == banned or module.startswith(banned + ".") for banned in FORBIDDEN_IN_DOMAIN)
     }
+    assert offenders == set()
+
+
+def test_services_and_the_worker_import_no_web_layer() -> None:
+    files = [*(ROOT / "app" / "services").rglob("*.py"), ROOT / "app" / "worker.py"]
+    offenders = {
+        f"{path.relative_to(ROOT)}: {module}"
+        for path in files
+        for module in imported_modules(path.read_text(encoding="utf-8"))
+        if any(module == banned or module.startswith(banned + ".") for banned in FORBIDDEN_IN_SERVICES)
+    }
+    assert len(files) > 5  # not vacuous
     assert offenders == set()
 
 
