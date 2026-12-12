@@ -294,6 +294,10 @@ tracks which tests exist.
   - Approval 409s add `result`, as in the contract.
   - Framework 404 and 405 use the codes `not_found` and `method_not_allowed`.
   - Anything unexpected is a 500 `internal_error`, with no trace; the trace goes to the log.
+  - One registry (`app/api/problem_codes.py`) gives each code its status and title, so a type's title never varies
+    (RFC 9457 asks for that); the raise site writes only the detail, and a missing one becomes the code's next step.
+    A framework `HTTPException` other than 404/405 (none is raised today) is `http_error` with the framework's
+    status, never a code made up from its phrase. docs/api-notes.md section 14 lists the codes.
 - **Why.** RFC 9457 allows extension members. With `request_id`, support can find the log line, and `errors`
   tells a client which field to fix.
 - **Pinned by.** `tests/unit/test_problems.py`, `tests/api/test_errors.py::test_unknown_route_is_problem_json_404`,
