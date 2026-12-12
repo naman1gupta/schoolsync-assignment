@@ -126,6 +126,7 @@ def rejected_page(
 
 # -- join checks ----------------------------------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class JoinStats:
     """A join check's counts, and two more for the log: how many distinct right values repeat and are matched (each
