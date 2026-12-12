@@ -99,3 +99,40 @@ class FailuresPage(BaseModel):
     run: int
     items: list[FailureItem]
     next_cursor: str | None
+
+
+class BuildStarted(BaseModel):
+    """POST .../builds: 202 at once; the job runs in the background."""
+
+    job_id: str
+
+
+class JobOut(BaseModel):
+    """GET /jobs/{job_id}. `error` is always present (null unless failed); the counts are null until it succeeds."""
+
+    job_id: str
+    dataset: str
+    version: int
+    status: Literal["queued", "running", "succeeded", "failed"]
+    rows_received: int | None
+    rows_loaded: int | None
+    rows_rejected: int | None
+    error: str | None
+
+
+class RejectedItem(BaseModel):
+    """One rejected value: `column` is the source column name, `value` the raw value as received; both are null for
+    duplicate_id (A15)."""
+
+    source_file: str
+    source_row: int
+    column: str | None
+    value: str | None
+    reason: Literal["cannot_convert", "empty_not_allowed", "duplicate_id"]
+
+
+class RejectedPage(BaseModel):
+    dataset: str
+    version: int
+    items: list[RejectedItem]
+    next_cursor: str | None
