@@ -1,4 +1,8 @@
-"""The real app, in-process (TestClient), on TEST_DATABASE_URL: reset, migrated and given a few raw rows."""
+"""The real app, in-process, on TEST_DATABASE_URL: reset, migrated and given a few raw rows.
+
+`client` is a ContractClient (tests/api/contract.py): every response any api test receives is also checked against
+openapi.yaml, strictly.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from app.config import ROOT, Settings
 from app.logging import JsonFormatter
 from app.main import create_app
 from scripts import testdb
+from tests.api.contract import ContractClient
 
 GV, SR = "green_valley", "sunrise"
 KEYS = {tenant: key for key, tenant in json.loads((ROOT / "seed" / "tenants.json").read_text()).items()}
@@ -54,7 +59,7 @@ def app(api_db: str) -> FastAPI:
 
 @pytest.fixture(scope="session")
 def client(app: FastAPI) -> Iterator[TestClient]:
-    with TestClient(app) as test_client:  # runs the lifespan: schema check, then the pool
+    with ContractClient(app) as test_client:  # runs the lifespan: schema check, then the pool
         yield test_client
 
 
