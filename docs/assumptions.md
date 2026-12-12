@@ -469,8 +469,10 @@ tracks which tests exist.
   - The check results don't change: `failed` still counts every ambiguous date, and `sample_rows` still lists the
     first ten.
   - `run_checks` holds the ambiguous values until a date settles the order (then drops them and keeps nothing
-    more) or until the last row, when it sends them if the check failed. So the only extra memory is a failing
-    column's ambiguous values, which are stored anyway.
+    more) or until the last row, when it sends them if the check failed. In the worst case (every date ambiguous) it
+    holds one value per row, but those are then the very objects the service stores; it costs extra only for dates
+    a later date makes harmless. On the term 1 seed a passing column held at most 2. `docs/scaling.md` has the
+    numbers and what we'd do at 10x.
 - **Why.** Decided on 2026-12-12. Storing every ambiguous date of a passing check listed 95,946 harmless values for
   GV attendance and made them most of the cost of saving its suggestion.
 - **Pinned by.** `tests/unit/test_checks.py::test_a_failing_date_ambiguous_stores_every_ambiguous_value_after_the_last_row`,

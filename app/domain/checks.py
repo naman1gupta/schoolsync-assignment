@@ -4,9 +4,10 @@ run_checks takes the rows sorted by (source_file in C order, source_row, raw id)
 as the rows arrive and raises RowOrderError when it breaks, because two results depend on it: sample_rows lists the
 lowest failing rows first, and id_unique counts the rows that repeat an EARLIER row.
 
-Every failing value goes to the failure sink as soon as it is found (A1), so the service can stream it into
-check_failures with COPY instead of holding it. Memory therefore stays bounded however many rows there are: counters,
-and at most SAMPLE_SIZE rows per check. The one exception is the set of IDs seen so far (see _IdChecks).
+Every failing value goes to the failure sink as soon as it is found (A1), so what happens to it is the service's
+choice (today it lists them until the save transaction COPYs them). What the checks themselves keep is bounded:
+counters, and at most SAMPLE_SIZE rows per check. Two structures are the exceptions: the set of IDs seen so far (see
+_IdChecks) and date_ambiguous's held values (below). docs/scaling.md measures both and says what we'd do at 10x.
 
 date_ambiguous is the one check whose values are stored only when the check fails (A34): a value is stored when it is
 a problem in itself, and one ambiguous date is a problem only when nothing in the data settles the day/month order.
@@ -297,12 +298,10 @@ class _IdChecks:
         self.names = [columns[index].source_name for index in self.positions]
         self.not_empty = tallies.new(CheckName.ID_NOT_EMPTY, None)
         self.unique = tallies.new(CheckName.ID_UNIQUE, None)
-        # The one structure that grows with the data: every full ID seen so far, needed to tell whether a row repeats
-        # an EARLIER row. Measured with tracemalloc, a two-part ID such as (Roll_No, Date) costs about 190 bytes a
-        # row: a 47 MB peak for GV attendance's 250,000 rows, so some 470 MB at ten times that. Ways out at that
-        # scale: keep a 16-byte digest of each ID instead of its strings (83 bytes a row; a collision could hide a
-        # repeat, at odds near 1 in 10^26 for 2.5 million IDs), or count the repeats in SQL with row_number() over
-        # the ID, which spills to disk instead of filling memory.
+        # One of the two structures that grow with the data (the other is date_ambiguous's held values): every full
+        # ID seen so far, needed to tell whether a row repeats an EARLIER row. Measured with tracemalloc, GV
+        # attendance's (Roll_No, Date) IDs cost about 183 bytes a row, 44 MiB for its 250,000 rows. docs/scaling.md
+        # has the numbers and the ways out at ten times that.
         self.seen: set[tuple[str | None, ...]] = set()
 
     def observe(self, ref: RowRef, trimmed: Sequence[str | None], values: Mapping[str, str | None]) -> None:

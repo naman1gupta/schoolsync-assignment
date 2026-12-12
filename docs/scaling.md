@@ -19,6 +19,46 @@ What we'd do, in order:
 - **The foreign key.** About half of the COPY's time is the foreign key check per row. At very large volumes a
   deferred check, or none (the suggestion row is written in the same transaction), would halve it.
 
+## What the check pass holds in memory
+
+The checks run in one pass over the streamed raw rows (`app/domain/checks.py`). Most of what they keep is bounded:
+counters, and up to 10 sample rows per check. Two structures grow with the data, and the service keeps one list on
+top of them. Measured with tracemalloc, each against the same run without it:
+
+| What | Holds | Worst case | 250,000 rows | 2.5M rows (10x) |
+| --- | --- | --- | --- | --- |
+| `id_unique` key set (`_IdChecks.seen`) | every full ID seen so far | one ID per row, always (it is needed whether the check passes or not) | 44 MiB for GV attendance's real (Roll_No, Date) IDs, 183 bytes a row | about 440 MiB |
+| `date_ambiguous` buffer (`_HeldTally.held`) | each ambiguous date, until a date that reads only one way settles the day/month order (A34) | one value per row, when every date is ambiguous | 76 MiB, 320 bytes a value | 765 MiB (measured) |
+| the service's failure list (`run_checks_on_rows`) | every failing value of every check, until the save transaction COPYs them | one per check per row | 320 bytes a value | |
+
+The `date_ambiguous` buffer in practice:
+- Each held value is a `Failure` with its `RowRef`, the row's own copy of the file name, and the raw value: about
+  320 bytes. The worst case was measured on synthetic rows shaped like the seed (a new string per row for the file
+  name and the value, as psycopg returns them).
+- On the term 1 seed it never holds much. In every column whose check passes, a date settled the order by the third
+  value (at most 2 held). In the one column whose check fails, Sunrise exam_marks `Exam_Date`, it holds all 8,640
+  values (about 2.6 MiB), and those are stored anyway.
+- When the check fails, the held values go into the service's failure list: the same objects, not copies. So the
+  buffer then adds almost nothing (78 MiB with the list against 76 MiB without, at 250,000 rows). It costs extra
+  memory only while it holds dates that a later date then makes harmless: at most one per row read before that date.
+
+What we'd do at 10x, in order:
+- **Share the file name.** Every held value, failure and sample keeps its own copy of `source_file` (about 75 of
+  the 320 bytes). One dict in `stream_rows`, mapping each name to a single string, cuts the buffer and the failure
+  list by about a quarter, and changes nothing else.
+- **Spill the buffer and the failure list to disk.** Write them to a `tempfile.SpooledTemporaryFile` in COPY's text
+  format: in memory up to a cap (say 32 MB), on disk beyond it. The save transaction COPYs straight from the file.
+  The date buffer gets a spool of its own: discarded when a date settles the order, appended to the main one when the
+  check fails. `app/domain` stays pure: the service passes in the sink and a factory for holders.
+- **Or a temp table, with care.** The check pass runs in a read-only transaction, which takes no lock and writes
+  nothing, and PostgreSQL refuses `CREATE TABLE` there, even for a temporary table (tested). A temp table created
+  before that transaction does work: a read-only transaction may write to temporary tables (tested). But a temp
+  table belongs to one connection, and today the pass and the save transaction take separate connections from the
+  pool, so the service would have to hold one connection for both. The spooled file avoids that.
+- **For `id_unique`:** keep a 16-byte digest of each ID instead of its strings (83 bytes a row; a collision could
+  hide a repeat, at odds near 1 in 10^26 for 2.5 million IDs), or count the repeats in SQL with `row_number()` over
+  the ID, which spills to disk instead of filling memory. The build's `duplicate_id` already works that way.
+
 ## A build reads the whole dataset in one transaction
 
 A build reads every raw row of the dataset into a temporary table of cast values, then finds rejections, loads,
