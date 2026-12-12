@@ -8,8 +8,8 @@ tracks which tests exist.
 ### A1. Every failing value is recorded when the checks run
 - **Decision.** A check result still carries counts and up to 10 `sample_rows`. Every failing value of every check is
   also stored in `check_failures`: check index and name, column, `source_file`, `source_row`, raw id and value. They
-  are written with `COPY` in the transaction that saves the suggestion, and replaced when an approval succeeds.
-  An additive endpoint, `GET /v1/tenants/{tenant}/suggestions/{id}/failures`, pages through them. It filters on
+  are written with `COPY` in the transaction that saves the suggestion. Each check run has a number: the suggestion
+  is run 1, and a successful approval adds run 2 beside it, so runs are append-only (A31). An additive endpoint, `GET /v1/tenants/{tenant}/suggestions/{id}/failures`, pages through them. It filters on
   `check` and `column` and uses keyset paging like `/rejected`. Builds still record every rejected value for
   `/rejected`.
 
@@ -23,8 +23,8 @@ tracks which tests exist.
 - **Pinned by.** `tests/unit/test_checks.py::test_every_failing_value_goes_to_the_sink_as_received`,
   `::test_id_not_empty_fails_a_row_with_one_empty_part_and_records_its_parts`,
   `::test_column_exists_fails_when_no_row_has_the_key_and_records_no_row`,
-  `tests/db/test_check_failures.py::test_every_failing_value_is_stored_with_the_suggestion`,
-  `tests/api/test_failures.py::test_failures_page_through_every_value_in_order`.
+  `tests/db/test_suggestions_concurrency.py::test_each_check_run_keeps_its_own_failures`,
+  `tests/api/test_failures.py::test_every_failing_value_in_order`.
 
 ### A2. Activation keeps both the column sums and every student's totals
 - **Decision.** Activation is refused (409) if any of these hold:
@@ -118,12 +118,14 @@ tracks which tests exist.
 - **Pinned by.** `tests/unit/test_versioning.py::test_hash_ignores_confidence_column_order_and_defaults`,
   `::test_the_hash_ignores_column_order_and_confidence` (Hypothesis),
   `::test_a_format_on_a_column_that_is_not_a_date_means_nothing`,
-  `tests/api/test_versions.py::test_detail_lists_columns_in_suggestion_order_with_empty_values`.
+  `tests/unit/test_design.py::test_column_json_is_the_contracts_column`,
+  `tests/api/test_change_types.py::test_detail_keeps_the_suggestions_column_order_and_only_the_design`,
+  `::test_the_same_design_again_is_the_same_version`.
 
 ### A10. "Identical" means identical to the latest version
 - **Decision.** Only the latest version counts. Suggesting v1's design again after v2 makes v3.
 - **Why.** Versions are a history, and going back to an old design is a real change worth recording.
-- **Pinned by.** `tests/db/test_versions.py::test_reverting_to_an_older_design_makes_a_new_version`.
+- **Pinned by.** `tests/api/test_change_types.py::test_going_back_to_an_older_design_is_a_new_version`.
 
 ### A11. `change_type` is reported for every decision
 - **Decision.** It is computed against the latest version for `approved`, `needs_review` and `rejected` alike.
@@ -131,7 +133,8 @@ tracks which tests exist.
   person because of its ID, since there is no earlier ID to change.
 - **Why.** A reviewer needs to see what would change before approving.
 - **Pinned by.** `tests/unit/test_versioning.py::test_first_version_never_needs_a_person_for_its_id`,
-  `tests/api/test_suggestions.py::test_needs_review_reports_its_change_type`.
+  `tests/api/test_suggestions.py::test_a_failing_check_needs_review`,
+  `tests/api/test_change_types.py::test_changes_that_need_a_person_wait_for_one`.
 
 ### A12. Approving a rejected suggestion, and what a blocked approval leaves
 - **Decision.** A `rejected` suggestion goes through the same approval path as `needs_review`: merge, re-check,
@@ -139,8 +142,8 @@ tracks which tests exist.
   attempt is logged as one JSON line naming the failing checks.
 - **Why.** If raw rows with the missing column arrive later, the same approval can now pass. Re-checking is the
   only honest answer.
-- **Pinned by.** `tests/api/test_approve.py::test_a_rejected_suggestion_goes_through_the_same_checks`,
-  `::test_a_blocked_approval_changes_nothing`.
+- **Pinned by.** `tests/api/test_approvals.py::test_a_rejected_suggestion_can_be_approved_only_once_its_column_exists`,
+  `::test_data_checks_that_still_fail_are_409_with_the_result` (the 409 body, the log line, nothing saved).
 
 ### A13. `limit` outside 1 to 1000 is a 422
 - **Decision.** It is a 422 problem, not silently clamped.
@@ -239,12 +242,12 @@ tracks which tests exist.
   - Extra fields in request bodies are ignored. A `confidence` outside 0 to 1 is a 422.
 - **Why.** Each is the narrowest reading of the contract. None of it occurs in the seed, so the hidden tests' `zz_`
   rows are the only other source.
-- **Pinned by.** `tests/db/test_raw_reader.py::test_json_numbers_read_as_text_and_null_as_missing`,
+- **Pinned by.** `tests/db/test_raw_stream.py::test_rows_come_in_check_order_with_only_the_present_keys`,
   `tests/unit/test_checks.py::test_empty_values_match_exactly_after_trimming`,
   `::test_column_exists_counts_a_key_holding_json_null`, `::test_an_empty_id_part_also_fails_when_the_column_may_be_empty`,
   `tests/unit/test_design.py::test_accepted` (case `extra fields`), `::test_refused` (cases `confidence above 1`,
   `confidence below 0`), `tests/api/test_suggestions.py::test_extra_fields_are_ignored`,
-  `::test_confidence_outside_0_to_1_is_422`.
+  `::test_an_invalid_body_is_422` (case `confidence above 1`).
 
 ### A21. API keys and path matching
 - **Decision.**
@@ -365,4 +368,81 @@ tracks which tests exist.
 - **Pinned by.** `tests/unit/test_design.py::test_refused` (a case per rule), `::test_accepted` (the null cases),
   `::test_null_in_an_optional_field_means_left_out`, `::test_overrides_refused`,
   `::test_every_error_is_reported_at_once_in_body_order`, `::test_a_source_name_that_breaks_a_rule_is_never_echoed`,
-  `::test_storable_text_has_no_nul_and_no_lone_surrogate`.
+  `::test_storable_text_has_no_nul_and_no_lone_surrogate`; through the API,
+  `tests/api/test_suggestions.py::test_an_invalid_body_is_422` (every case), `::test_null_in_an_optional_field_is_accepted`,
+  `::test_every_broken_rule_is_reported_at_once`, `::test_a_422_never_echoes_the_body`,
+  `tests/api/test_approvals.py::test_bad_overrides_are_422`, `::test_null_overrides_change_nothing`.
+
+### A30. Reading request bodies
+- **Decision.**
+  - A suggestion or approval body is read as bytes (`app/api/body.py`) and parsed in the service, not by FastAPI.
+  - More than 1 MiB is a 413 `body_too_large`, decided from `Content-Length` when it is sent and while reading
+    otherwise. The largest real suggestion is about 2 KB.
+  - An empty body, bytes that aren't UTF-8, invalid JSON, `NaN` or `Infinity`, and nesting deep enough to exhaust
+    the parser are each a 422 `invalid_request` with `errors: [{"path": "body", ...}]`.
+  - `Content-Type` is not enforced: the body is JSON by contract, whatever the header says.
+  - On approve, the body is parsed only after the 404 (unknown suggestion) and the 409 (already approved), the
+    order asked for. Tenancy (401, 404) still comes before everything (A14).
+- **Why.** Parsing in the service lets approve answer 404 and 409 before it looks at a body, which FastAPI's own
+  parsing would not allow. `NaN` is not JSON (RFC 8259), and Python would otherwise accept it as a confidence. A 415
+  for a missing header would only fail a client that sent a correct body, with a status the contract doesn't list.
+- **Pinned by.** `tests/api/test_suggestions.py::test_a_body_over_the_limit_is_413`,
+  `::test_an_invalid_body_is_422` (cases `an empty body`, `not JSON`, `not UTF-8`, `NaN, which JSON doesn't
+  have`, `nested too deep to parse`), `::test_a_json_body_is_read_whatever_its_content_type`,
+  `tests/api/test_approvals.py::test_an_approved_suggestion_is_409_even_with_a_bad_body`,
+  `::test_an_unknown_suggestion_is_404_even_with_a_bad_body`.
+
+### A31. Check runs, and what `/failures` serves
+- **Decision.**
+  - `suggestions.run` is the suggestion's latest check run: 1 when suggested, 2 once an approval succeeds. Every
+    run's failures stay in `check_failures` under their run number. A blocked approval (409) writes nothing.
+  - `GET .../failures` serves the latest run and says which (`run`). Its cursor carries the run, so a client that
+    started paging before an approval finishes paging the run it started on. A cursor naming a run the suggestion
+    doesn't have is a 422 `invalid_cursor`, like any other bad cursor.
+  - Order: the checks' order in the result, then `source_file` (C collation), `source_row`, raw id. Filters are
+    exact matches on the check name and the source column name.
+  - Query parameters are validated before the suggestion is looked up, so a bad `limit` on an unknown suggestion
+    is a 422. A suggestion id that isn't a UUID is the same 404 as an unknown one.
+  - `date_ambiguous` stores every value it counts as failed (ambiguous), even when the check passes because some
+    value settles the order. GV attendance stores 95,946 of them.
+- **Why.** Append-only runs make a cursor's pages consistent without locks: what it pages through never changes.
+  Storing every counted value follows decision 15 to the letter; see the open question in the phase summary.
+- **Pinned by.** `tests/api/test_failures.py::test_every_failing_value_in_order`, `::test_filters`,
+  `::test_pages_join_up_to_the_whole_list`, `::test_paging_keeps_the_filter`, `::test_a_cursor_pins_its_check_run`,
+  `::test_a_bad_request_is_422`, `::test_an_unknown_or_another_groups_suggestion_is_404`,
+  `tests/db/test_suggestions_concurrency.py::test_each_check_run_keeps_its_own_failures`,
+  `tests/unit/test_cursors.py::test_a_cursor_is_refused_by_another_endpoint`.
+
+### A32. Saving versions when requests race
+- **Decision.**
+  - The checks run first, in a read-only transaction of their own, and no lock is held while they run (2 s for
+    250,000 rows).
+  - Saving is one short transaction. A suggestion takes the dataset's advisory lock
+    (`pg_advisory_xact_lock(dataset_id)`), reads the latest version under it, works out the change type and the
+    decision, and saves the suggestion, its failures and, if approved, the version.
+  - An approval locks the suggestion row (`FOR UPDATE`) first, then the dataset lock, always in that order. A
+    suggestion takes only the dataset lock, so no two requests can wait on each other in a cycle. If the row is
+    already approved by then, the approval is a 409 `already_approved`; if it changed in any other way while the
+    checks ran, a 409 `suggestion_changed`, and the client approves again.
+  - The checks see the raw rows as of their own snapshot. Raw rows are only written by the loader, so a suggestion
+    racing a load reports the rows it actually checked.
+- **Why.** The change type must be computed against the version that will really precede the new one, so it is
+  read under the same lock that numbers the new version. Keeping the 2-second scan outside the lock means one
+  slow suggestion never holds up another dataset, and holds up its own dataset only for the save.
+- **Pinned by.** `tests/db/test_suggestions_concurrency.py::test_concurrent_suggestions_never_skip_or_repeat_a_version`,
+  `::test_two_designs_at_the_same_moment_each_compare_with_their_true_predecessor`,
+  `::test_one_suggestion_approved_twice_at_once_is_saved_once`, `::test_different_approvals_at_once_keep_a_true_chain`,
+  `tests/db/test_raw_stream.py::test_the_dataset_lock_must_be_held_by_a_transaction`. Both concurrency tests fail
+  when `datasets.lock` is replaced by a no-op.
+
+### A33. Reading versions
+- **Decision.**
+  - A dataset name that breaks `^[a-z][a-z0-9_]{0,62}$` can't have versions, so the versions list and detail are a
+    404 for it, without a query. A version that isn't an integer is a 422; one that doesn't exist, a 404.
+  - Version detail carries one field beyond the contract, `changes`: a sentence on what changed ("Adds Remarks.").
+    No other response has extra keys.
+- **Why.** The pattern is the contract's own rule for a dataset name. `changes` tells a reviewer what a change type
+  means for this version without diffing two designs by hand.
+- **Pinned by.** `tests/api/test_change_types.py::test_an_unknown_version_is_404`,
+  `::test_a_version_that_is_not_a_number_is_422`, `::test_version_detail_is_the_saved_design_and_what_changed`,
+  `tests/api/test_versions.py::test_a_hostile_dataset_name_is_only_a_value`.

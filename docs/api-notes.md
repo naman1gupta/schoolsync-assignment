@@ -24,7 +24,7 @@ recorded, and a `needs_review` suggestion may never be built, so `/rejected` can
 **Served.**
 ```
 GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&limit=&cursor=
-200 {"suggestion_id": "...",
+200 {"suggestion_id": "...", "run": 1,
      "items": [{"check": "type_cast", "column": "Date",
                 "source_file": "gv_attendance_term1.csv", "source_row": 3817, "value": "2026-06-16"}],
      "next_cursor": "..." | null}
@@ -33,8 +33,15 @@ GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&lim
 - **Filters.** `check` (one of the check names) and `column` (a source column name, matched exactly).
 - **Paging.** `limit` from 1 to 1000 (default 100); `cursor` is opaque, as for `/rejected`.
 - **Errors.** 404 for an unknown suggestion or another group's. 422 for a bad filter, limit or cursor.
-- **Lifetime.** The failures are stored when the suggestion is checked and replaced when an approval succeeds
-  (decision 15, assumption A1).
+- **Runs.** The failures are stored when the suggestion is checked (run 1). A successful approval re-checks and
+  stores its failures as run 2, beside run 1: runs are append-only. The endpoint serves the latest run and says
+  which in `run`; a cursor carries its run, so paging that began before an approval finishes on the run it began
+  on (decision 15, assumptions A1 and A31).
+- **Shape.** Each item has exactly `check`, `column`, `source_file`, `source_row` and `value`. `value` is the raw
+  value as received (null when missing or JSON null); for `id_not_empty` the ID's raw parts and for `id_unique` the
+  trimmed ID, each as a JSON array in a string (`"[\"0001\", \"A\"]"`), so `value` is always a string or
+  null. `tests/api/contract.py` holds this schema next to the contract's, so the same response validation covers
+  it.
 
 ## 3. Several formats per date column (proposal)
 
