@@ -171,18 +171,26 @@ tracks which tests exist.
 
 ### A15. Order and content of `/rejected`
 - **Decision.**
-  - Items are ordered by `source_file` (C collation), `source_row`, raw id, then column (the source column name,
-    null first).
+  - Items are ordered by `source_file` (C collation), `source_row`, raw id, then column (the source column name, C
+    collation). A `duplicate_id` item, whose column is null, is always its row's only item: only rows with no bad
+    value take part in the ID comparison. So where null sorts never matters.
   - `value` is the raw value as received, untrimmed, or null if the key is missing.
   - `column` is null only for `duplicate_id`.
 - **Why.** `openapi.yaml` orders by file, row and column. The raw id breaks ties between repeated
   (`source_file`, `source_row`) pairs. Showing the value as received is what lets a person fix the source.
-- **Pinned by.** `tests/api/test_rejected.py::test_items_are_ordered_and_carry_the_raw_value`.
+- **Pinned by.** `tests/api/test_rejected.py::test_items_are_ordered_and_carry_the_raw_value`,
+  `::test_pages_split_inside_a_row_and_after_a_duplicate_without_skipping`,
+  `tests/db/test_build.py::test_a_row_with_a_bad_value_never_claims_an_id`.
 
 ### A16. Not found, not built, bad cursor
 - **Decision.**
   - A dataset with no raw rows and no saved versions, or an unknown version, is a 404.
   - A version with no finished build is a 409 `not_built`.
+  - With no `version` parameter, `/rows` reads the active version, else the highest built one. A dataset that has
+    raw rows but nothing built (or no saved version yet) is then a 409 `not_built` too: the data is there, and
+    saving and building a version is what to do next. Naming a version that was never saved stays a 404.
+  - A cursor names its version. Without a `version` parameter, the next page reads the cursor's version even if a
+    newer build has become the default since, so a paged read never mixes versions.
   - A cursor used with a different `version` parameter is a 422 `invalid_cursor`.
   - So is any other cursor the service did not write: over 4,096 characters, not base64url JSON, the other
     endpoint's cursor (each names its kind, `rows` or `rejected`), a number outside its column's range, or a valid
@@ -191,9 +199,13 @@ tracks which tests exist.
   edited one can only point at another place in data the caller may read anyway, because every query is scoped to
   the tenant and the version. Accepting only the exact spelling keeps anything else out of the queries.
 - **Pinned by.** `tests/unit/test_cursors.py::test_garbage_is_an_invalid_cursor`,
-  `::test_a_rows_cursor_is_refused_by_rejected`, `::test_an_edited_cursor_is_refused_or_is_exactly_another_cursor`,
+  `::test_a_cursor_is_refused_by_another_endpoint`, `::test_an_edited_cursor_is_refused_or_is_exactly_another_cursor`,
   `tests/api/test_versions.py::test_unknown_dataset_is_404`,
-  `tests/api/test_rows.py::test_unbuilt_version_is_409_not_built`, `::test_cursor_for_another_version_is_422`.
+  `tests/api/test_rows.py::test_unbuilt_version_is_409_not_built`, `::test_cursor_for_another_version_is_422`,
+  `::test_a_dataset_with_raw_rows_but_no_version_is_409_unless_a_version_is_named`,
+  `::test_a_cursor_keeps_reading_its_version_when_the_default_moves`,
+  `::test_a_bad_cursor_is_422_before_anything_is_looked_up`,
+  `tests/db/test_build.py::test_the_default_version_is_the_highest_built_one`.
 
 ### A17. `match_rate` when no left row has a value
 - **Decision.** It is 0.0, so the decision is `unsafe`. `left_rows` and `right_rows` count all rows of each clean
@@ -313,7 +325,8 @@ tracks which tests exist.
 
 ### A26. Clean tables are data, not schema
 - **Decision.** The migration creates the schema `clean`, the registries and the safe date function. The
-  per-version tables (`clean.d{id}_v{n}`, `_rej`, and staging `_b{job}`) are data that builds create at run time.
+  per-version tables (`clean.d{id}_v{n}`, `_rej`, and staging `clean.d{id}_v{n}_b{seq}_{attempt}`, named per
+  job and per attempt; see A38) are data that builds create at run time.
   Downgrade drops the schema `clean` with everything in it, since all of it can be rebuilt from `raw_records` and
   the saved versions.
 - **Why.** Table names depend on dataset ids and version numbers that only exist at run time.
@@ -481,3 +494,93 @@ tracks which tests exist.
   `::test_there_are_reasons_exactly_when_the_decision_is_not_approved` (Hypothesis),
   `::test_an_approved_version_says_who_accepted_what`,
   `tests/api/test_change_types.py::test_why_a_person_was_needed_is_stored_logged_and_shown_once_approved`.
+
+### A36. A build's `version` is a JSON Schema integer
+- **Decision.** `{"version": 3}` and `{"version": 3.0}` both build version 3. `3.5`, `"3"`, `true`, `null`, a
+  missing `version` and a body that isn't an object are a 422 `invalid_request` naming `body.version` (or `body`).
+  The 422 comes before the dataset is looked up, so a bad body for an unknown dataset is a 422, not a 404. Version 0
+  and versions past the database's integer range are a 404, like any version that was never saved.
+- **Why.** `openapi.yaml` says `type: integer`, and JSON Schema counts 3.0 as an integer while a boolean is not a
+  number. The working agreement puts 422 before 404.
+- **Pinned by.** `tests/api/test_builds.py::test_a_build_needs_an_integer_version`,
+  `::test_a_whole_number_written_with_a_point_is_an_integer`, `::test_a_bad_body_is_422_even_for_an_unknown_dataset`,
+  `::test_an_unknown_dataset_or_version_is_404` (cases `version 0`, `a version past int4`).
+
+### A37. Builds of one version run one at a time, and the build asked for last wins
+- **Decision.**
+  - At most one build of a (dataset, version) runs at a time: a unique partial index on running jobs enforces it,
+    and the claim skips a version that already has a running build. Builds of other versions and datasets run side
+    by side, up to `BUILD_WORKERS`.
+  - Jobs are claimed in the order they were asked for (`jobs.seq`). When a build is about to swap its tables in, it
+    checks which job built the live tables. If that job was asked for later, this build fails with "A newer build of
+    this version finished first, so this one was discarded and the newer one stays live." So the live tables never
+    go back to an older request.
+  - Each build reads the raw rows as they are when it runs (A40).
+- **Why.** Two builds of one version differ only if the raw rows changed in between, and then the later request is
+  the one that reflects them. Running them one at a time stops two large builds competing for the same tables. The
+  swap's check covers what queueing can't: a worker that stalls, loses its job to a re-claim (A38) and wakes up
+  after a later build has finished.
+- **Pinned by.** `tests/db/test_build.py::test_one_build_of_a_version_runs_at_a_time_and_the_newer_one_wins`,
+  `::test_an_older_build_never_replaces_a_newer_one`,
+  `tests/db/test_worker.py::test_builds_of_one_version_run_one_after_another_and_the_last_asked_wins`.
+
+### A38. Interrupted builds: heartbeats, re-claims and a limit of three
+- **Decision.**
+  - A worker heartbeats its running jobs every `JOB_HEARTBEAT_S` (2 s) from a connection of its own, so a long SQL
+    statement never delays it. A running job with no heartbeat for `JOB_STALE_AFTER_S` (30 s) is stale, and any
+    worker re-claims it before it takes new work.
+  - Every claim is a new attempt, and the attempt number fences the job. The swap locks the job's row and goes
+    ahead only if the job is still running under this attempt. A worker that lost its claim drops its own staging
+    tables and changes nothing.
+  - Staging tables are named per job and attempt (`_b{seq}_{attempt}`), so two attempts never share a table. A
+    sweep, at start-up and after every job, drops staging tables whose attempt is no longer running.
+  - A job whose worker vanished on its third attempt (`JOB_MAX_ATTEMPTS`) is failed with a sentence saying so, and
+    its tables are dropped.
+  - A graceful stop gives running builds 10 s in all. It then cancels their statements and puts the jobs back in
+    the queue. A queued job is always claimed again, but the interrupted attempt still counts towards the limit for
+    later crashes.
+- **Why.** A build that keeps killing its worker must stop being retried, and three tries tell a crash loop from
+  bad luck. A deploy (a graceful stop) is not the build's fault, so it never fails a job by itself.
+- **Pinned by.** `tests/db/test_worker.py::test_a_stale_job_is_reclaimed_and_finishes`,
+  `::test_a_job_interrupted_too_often_is_given_up_and_its_tables_dropped`,
+  `::test_the_sweep_drops_orphans_and_keeps_running_attempts`, `::test_the_heartbeat_keeps_a_long_build_alive`,
+  `::test_stopping_requeues_a_build_that_does_not_finish_in_time`,
+  `tests/db/test_build.py::test_a_worker_that_lost_its_claim_changes_nothing`.
+
+### A39. What a job shows, and how a build fails
+- **Decision.**
+  - A job has exactly the contract's eight keys. `rows_received`, `rows_loaded` and `rows_rejected` are null until
+    the job succeeds; `error` is null unless it failed.
+  - A failed job's `error` is one plain sentence saying what happened and what to do next. A step that runs past
+    `BUILD_STATEMENT_TIMEOUT_MS` names that setting. A swap that still can't get its locks after `SWAP_RETRIES` tries
+    (each waits `SWAP_LOCK_TIMEOUT_MS`, with jittered backoff in between) says the dataset stayed busy and to build
+    again. Anything unexpected says to start again and report the `job_id`. The traceback goes only to the logs,
+    with the `job_id`.
+  - Before it swaps, a build checks that rows received = loaded + rejected, from three separate counts (rows read
+    into the temp table, the INSERT's row count, and distinct raw ids among the rejections). A mismatch fails the
+    job and swaps nothing. `clean_tables` also has a CHECK constraint on the same sum.
+  - A failed build leaves no staging tables, and the live tables are untouched.
+  - Each step's time is stored in an internal `jobs.timings` column, which `make bench` reads. The Job doesn't show
+    it.
+  - An unknown job id, a malformed one and another tenant's all get the same 404.
+- **Why.** The contract's Job has no room for details, and a person reading `error` needs the next step, not a
+  stack trace.
+- **Pinned by.** `tests/db/test_build.py::test_a_job_shows_null_counts_and_error_until_it_succeeds`,
+  `::test_a_build_that_runs_out_of_time_fails_with_a_plain_sentence`,
+  `::test_a_swap_that_never_gets_its_locks_fails_and_changes_nothing`,
+  `::test_an_unexpected_failure_shows_no_details_and_keeps_nothing`,
+  `::test_counts_that_do_not_add_up_fail_loudly_and_swap_nothing`,
+  `tests/api/test_builds.py::test_a_failed_job_says_what_to_do_in_one_sentence`,
+  `::test_an_unknown_malformed_or_other_tenants_job_is_the_same_404`,
+  `tests/db/test_worker.py::test_a_failed_build_logs_its_traceback_with_the_job_id_and_shows_one_sentence`.
+
+### A40. A build reads the raw rows as they are when it runs
+- **Decision.**
+  - A build reads the dataset's raw rows when its job runs, not as they were when the version was saved. A rebuild
+    after more raw rows arrive includes them.
+  - Each build saves the count and the highest id of the rows it read (the fingerprint activation compares, A18).
+  - A column that is in no raw row at all is simply empty. If it is required, every row is rejected as
+    `empty_not_allowed`; if not, every row loads it as null. Either way the version builds.
+- **Why.** The spec says missing columns are just empty, and a build is meant to show the data as it is now.
+- **Pinned by.** `tests/db/test_build.py::test_building_again_replaces_and_reads_the_raw_rows_as_they_are_now`,
+  `::test_the_fingerprint_is_what_the_build_read`, `::test_a_version_whose_columns_appear_in_no_raw_row_still_builds`.
