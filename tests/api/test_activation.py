@@ -178,16 +178,31 @@ def test_rollback_walks_back_down_the_stack(client: TestClient, three: tuple[str
     assert read(client, dataset).json()["version"] == v1
 
 
-def test_rollback_with_nothing_below_is_409(client: TestClient, three: tuple[str, list[int]]) -> None:
-    dataset, (v1, v2, _) = three
-    ok(act(client, dataset, v1))
-    ok(act(client, dataset, v2))
-    ok(act(client, dataset, v2, "rollback"))
+def test_rollback_with_nothing_below_is_409(client: TestClient, make_dataset: Callable[..., str]) -> None:
+    """The first activation found nothing built: readers saw nothing before it, so there is no base below it."""
+    dataset = make_dataset(raw(20))
+    v1 = save_version(client, dataset, [ROLL, MARKS])
+    ok(act(client, dataset, v1))  # builds it
 
     body = problem(act(client, dataset, v1, "rollback"), 409, "nothing_to_roll_back")
 
-    assert f"Nothing was active before version {v1}" in body["detail"]
+    assert f"Nothing was active or seen by readers before version {v1}" in body["detail"]
     assert read(client, dataset).json()["version"] == v1
+
+
+def test_rolling_back_the_first_activation_returns_to_what_readers_saw(
+    client: TestClient, three: tuple[str, list[int]]
+) -> None:
+    """Nothing active and three versions built: readers see version 3. Activating version 1 records version 3 as the
+    base, so rolling version 1 back returns readers to version 3, and version 3 has nothing below it."""
+    dataset, (v1, _, v3) = three
+    assert read(client, dataset).json()["version"] == v3
+    ok(act(client, dataset, v1))
+
+    assert ok(act(client, dataset, v1, "rollback")) == v3
+
+    assert read(client, dataset).json()["version"] == v3
+    problem(act(client, dataset, v3, "rollback"), 409, "nothing_to_roll_back")
 
 
 def test_rollback_of_a_version_that_is_not_active_is_409(client: TestClient, three: tuple[str, list[int]]) -> None:
@@ -203,6 +218,92 @@ def test_rollback_of_a_version_that_is_not_active_is_409(client: TestClient, thr
     assert nothing_yet["active_version"] is None
     assert below["active_version"] == never["active_version"] == v2
     assert f"version {v2} is" in below["detail"]
+
+
+# -- the school year, with readers throughout ---------------------------------------------------------------------
+
+
+@dataclass
+class Page:
+    started: float
+    finished: float
+    version: int
+    first: bool  # the first page of a scan: later pages follow their cursor's version, as they must
+
+
+def test_a_term_2_version_activates_and_rolls_back_to_term_1_with_readers_throughout(
+    client: TestClient, make_dataset: Callable[..., str], api_db: str
+) -> None:
+    """Version 1 built in term 1; version 2 approved in term 2 but not built. Activating version 2 builds it, checks
+    it against version 1 and switches; rolling it back returns readers to version 1. Two readers page /rows the whole
+    time: no errors, no mixed scans, version 1 until the switch, version 2 until the rollback, then version 1."""
+    dataset = make_dataset(raw(1_000))
+    (v1,) = built(client, dataset, [ROLL, MARKS])
+    v2 = save_version(client, dataset, [ROLL, MARKS, MAX])
+    keys = {v1: {"source_file", "source_row", "student_id", "marks"}}
+    keys[v2] = keys[v1] | {"max_marks"}
+    pages: list[Page] = []
+    errors: list[str] = []
+    stop = threading.Event()
+
+    def reader() -> None:
+        while not stop.is_set():
+            cursor, version, seen = None, None, 0
+            while True:
+                started = time.time()
+                response = read(client, dataset, limit=100, cursor=cursor)
+                if response.status_code != 200:
+                    errors.append(f"{response.status_code}: {response.text[:200]}")
+                    return
+                body = response.json()
+                pages.append(Page(started, time.time(), body["version"], cursor is None))
+                version = body["version"] if version is None else version
+                if body["version"] != version or any(set(row) != keys[version] for row in body["rows"]):
+                    errors.append(f"a scan of version {version} got a page of {body['version']}")
+                    return
+                seen += len(body["rows"])
+                cursor = body["next_cursor"]
+                if cursor is None:
+                    break
+            if seen != 1_000:
+                errors.append(f"a scan of version {version} saw {seen} rows")
+
+    threads = [threading.Thread(target=reader) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        time.sleep(0.3)
+        activate_started = time.time()
+        assert ok(act(client, dataset, v2)) == v2
+        activated = time.time()
+        time.sleep(0.3)
+        rollback_started = time.time()
+        assert ok(act(client, dataset, v2, "rollback")) == v1
+        rolled_back = time.time()
+        time.sleep(0.3)
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=30)
+
+    with psycopg.connect(api_db) as conn:
+        row = conn.execute(
+            "SELECT extract(epoch FROM l.activated_at) FROM activation_log l JOIN datasets d USING (dataset_id)"
+            " WHERE d.tenant_id = %s AND d.name = %s AND l.version = %s AND NOT l.base",
+            (GV, dataset, v2),
+        ).fetchone()
+    assert row is not None
+    switched = float(row[0])  # when the switch's transaction began: no reader can have seen version 2 before it
+
+    def versions(keep: Callable[[Page], bool]) -> set[int]:
+        return {page.version for page in pages if keep(page)}
+
+    assert errors == []
+    assert versions(lambda p: p.finished < activate_started) == {v1}
+    assert versions(lambda p: p.finished < switched) == {v1}  # the build finished before the switch: still v1
+    assert versions(lambda p: p.first and activated < p.started and p.finished < rollback_started) == {v2}
+    assert versions(lambda p: p.first and p.started > rolled_back) == {v1}
+    problem(act(client, dataset, v1, "rollback"), 409, "nothing_to_roll_back")
 
 
 # -- what readers get by default ----------------------------------------------------------------------------------

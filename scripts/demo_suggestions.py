@@ -16,11 +16,13 @@ Term 2: it loads the term 2 seed and sends the four term 2 suggestions. Those th
 it are approved; Sunrise attendance, whose ID without Att_Date repeats, is refused as written and approved with
 Att_Date back in the ID. Then it builds every resulting version and runs the joins again.
 
-Bonus, on green_valley after term 2: exam_marks v1 is activated (its term 1 build no longer matches the raw rows, so
-it is built again first), then v2 (Marks integer -> decimal) succeeds because the totals over the rows both load are
-equal; a version that swaps the meanings of Marks and Max_Marks (approved by a person as `other`) is refused, naming
-both sums; two rollbacks walk back down the stack, the second refused. Then attendance with Date as text loads all
-250,000 rows, and activating the version with Date as a date is refused, listing 10 of the 125 rows it would drop.
+Bonus, on green_valley. In term 2, exam_marks v2 (Marks integer -> decimal) is activated instead of built: readers saw
+term 1's v1, so activate builds v2, compares it with v1 (equal totals over the rows both load), records v1 as the base
+and switches. After term 2: a version that swaps the meanings of Marks and Max_Marks (approved by a person as
+`other`) is refused, naming both sums; rolling back the first activation returns readers to v1; rolling back v1 is
+refused (nothing below the base). Then attendance with Date as text is activated against the date version readers saw
+(it loses nothing: all 250,000 rows load), and activating the date version again is refused, listing 10 of the 125
+rows it would drop.
 
 Every trap gets one line on why it matters. The run is written to docs/demo-output.md: one table per term, the joins,
 the bonus, and the timings.
@@ -365,6 +367,7 @@ class Run:
     stories: list[Story] = field(default_factory=list)
     joins: list[tuple[int, str, str, str, dict[str, Any]]] = field(default_factory=list)
     bonus: list[tuple[str, str, str, str]] = field(default_factory=list)  # step, answer, readers then see, why
+    url: str = ""  # the demo database, for what the API doesn't list (jobs, builds)
     evidence: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
 
@@ -394,6 +397,9 @@ def term(run: Run, apis: dict[str, Api], number: int, stems: list[str]) -> None:
         for story in stories:
             if story.version is None:
                 raise RunnerError(f"{story.tenant} {story.dataset} has no version to build")
+            if (number, story.tenant, story.dataset) == ACTIVATED_IN_TERM_2:
+                activate_term_2(run, apis[story.tenant], story)
+                continue
             job, story.build_s = apis[story.tenant].build(story.dataset, story.version)
             story.build = f"{job['rows_received']:,} / {job['rows_loaded']:,} / {job['rows_rejected']:,}"
             print(
@@ -423,6 +429,7 @@ def term(run: Run, apis: dict[str, Api], number: int, stems: list[str]) -> None:
 # -- bonus: activate and roll back ------------------------------------------------------------------------------
 
 BONUS_TENANT: Final = "green_valley"
+ACTIVATED_IN_TERM_2: Final = (2, BONUS_TENANT, "exam_marks")
 
 
 def build_record(url: str, dataset: str, version: int) -> tuple[int, str]:
@@ -461,47 +468,47 @@ def exact_sum(rows: dict[tuple[str, int], dict[str, Any]], keys: set[tuple[str, 
     return sum((Decimal(str(rows[k][meaning])) for k in keys if rows[k][meaning] is not None), Decimal(0))
 
 
-def bonus_exam_marks(run: Run, gv: Api, url: str) -> None:
-    dataset = "exam_marks"
-    v1, v2 = version_of(run, 1, dataset), version_of(run, 2, dataset)
+def activate_term_2(run: Run, gv: Api, story: Story) -> None:
+    """Term 2's exam_marks version goes live by activation instead of a build: readers saw term 1's v1, so activate
+    builds v2, compares it with v1, records v1 as the base and switches (the flow a client runs at the start of a
+    term)."""
+    dataset, v2 = story.dataset, story.version
+    v1 = version_of(run, 1, dataset)
+    if v2 is None:
+        raise RunnerError(f"{BONUS_TENANT} {dataset} has no term 2 version")
+    before = gv.readers_see(dataset)
+    body, story.build_s = gv.act(dataset, v2, "activate", 200)
+    _, counts = build_record(run.url, dataset, v2)
+    story.build = f"{counts} (built by activate)"
     print(
-        f"\n{BONUS_TENANT} / {dataset}: nothing active yet, so readers see the highest built version, "
-        f"v{gv.readers_see(dataset)}"
+        f"  {BONUS_TENANT} / {dataset} v{v2}: activated instead of built (readers saw v{before}): {counts} "
+        f"received / loaded / rejected ({story.build_s:.2f} s)"
     )
-
-    jobs_before, _ = build_record(url, dataset, v1)
-    body, seconds = gv.act(dataset, v1, "activate", 200)
-    jobs_after, counts = build_record(url, dataset, v1)
-    rebuilt = (
-        f"its term 1 build no longer matched the raw rows after the term 2 load, so it was built again first "
-        f"({counts} received / loaded / rejected)"
-        if jobs_after > jobs_before
-        else "its build still matched the raw rows"
-    )
-    say(
-        run,
-        f"activate v{v1} (Marks integer)",
-        f"200, active_version {body['active_version']} in {seconds:.1f} s",
-        gv.readers_see(dataset),
-        f"First activation: nothing active to compare with; {rebuilt}.",
-    )
-
-    body, seconds = gv.act(dataset, v2, "activate", 200)
     old, new = gv.rows(dataset, v1), gv.rows(dataset, v2)
     both = old.keys() & new.keys()
     sums = ", ".join(
         f"{meaning} {exact_sum(old, both, meaning):,} in v{v1} and {exact_sum(new, both, meaning):,} in v{v2}"
         for meaning in ("marks", "max_marks")
     )
-    say(
-        run,
-        f"activate v{v2} (Marks integer -> decimal, type_widened)",
-        f"200, active_version {body['active_version']} in {seconds:.1f} s",
-        gv.readers_see(dataset),
-        f"No row v{v1} loads is lost ({len(old.keys() - new.keys())} rejected by v{v2}). Over the {len(both):,} rows "
-        f"both load: {sums}. The {len(new.keys() - old.keys()):,} rows only v{v2} loads (half marks v{v1} rejects) "
-        "are not compared.",
+    run.bonus.append(
+        (
+            f"term 2: activate v{v2} (Marks integer -> decimal, type_widened; approved, not built)",
+            f"200, active_version {body['active_version']} in {story.build_s:.1f} s",
+            f"v{gv.readers_see(dataset)}",
+            f"First activation: readers saw v{before} (term 1's build), so v{v2} was built on the way ({counts} "
+            f"received / loaded / rejected), compared with it, and v{before} was recorded as the base. No row v{v1} "
+            f"loads is lost ({len(old.keys() - new.keys())} rejected by v{v2}). Over the {len(both):,} rows both load: "
+            f"{sums}. The {len(new.keys() - old.keys()):,} term 2 rows only v{v2} loads are not compared.",
+        )
     )
+
+
+def bonus_exam_marks(run: Run, gv: Api) -> None:
+    dataset = "exam_marks"
+    v1, v2 = version_of(run, 1, dataset), version_of(run, 2, dataset)
+    print(f"\n{BONUS_TENANT} / {dataset}: v{v2} is active since term 2, with v{v1} as its base")
+    for step, answer, readers, why in run.bonus:
+        print(f"  {step}: {answer}; readers then saw {readers}\n    {why}")
 
     swapped = json.loads((ROOT / "suggestions" / "term_2" / "green_valley_exam_marks.json").read_text("utf-8"))
     flip = {"marks": "max_marks", "max_marks": "marks"}
@@ -532,10 +539,11 @@ def bonus_exam_marks(run: Run, gv: Api, url: str) -> None:
     body, _ = gv.act(dataset, v2, "rollback", 200)
     say(
         run,
-        f"roll back v{v2}",
+        f"roll back v{v2} (the first activation)",
         f"200, active_version {body['active_version']}",
         gv.readers_see(dataset),
-        f"Pops v{v2} off the stack: readers return to v{v1}, the version active before it.",
+        f"Readers return to v{v1}, the version they saw before the first activation (its base). v{v2} stays "
+        f"built and is the highest version, but v{v1} is now active explicitly, so readers don't drift to v{v2}.",
     )
     problem, _ = gv.act(dataset, v1, "rollback", 409)
     say(
@@ -557,6 +565,8 @@ def bonus_attendance(run: Run, gv: Api, url: str) -> None:
         f"{result['change_type']}, approved by a person)"
     )
 
+    before = gv.readers_see(dataset)
+    _, dated_counts = build_record(url, dataset, dated)
     body, seconds = gv.act(dataset, text, "activate", 200)
     _, counts = build_record(url, dataset, text)
     say(
@@ -564,11 +574,11 @@ def bonus_attendance(run: Run, gv: Api, url: str) -> None:
         f"activate v{text} (Date as text)",
         f"200, active_version {body['active_version']} in {seconds:.1f} s",
         gv.readers_see(dataset),
-        f"First activation of {dataset}: built on the way ({counts} received / loaded / "
-        "rejected): as text, every Date loads.",
+        f"First activation of {dataset}: readers saw v{before} (Date as a date: {dated_counts}), recorded as the "
+        f"base. v{text} was built on the way ({counts} received / loaded / rejected) and compared with it: as text, "
+        "every Date loads, so no row is lost.",
     )
 
-    _, dated_counts = build_record(url, dataset, dated)
     problem, _ = gv.act(dataset, dated, "activate", 409)
     code = problem["type"].rsplit("/", 1)[-1]
     say(
@@ -589,7 +599,7 @@ def bonus_attendance(run: Run, gv: Api, url: str) -> None:
 def bonus(run: Run, gv: Api, url: str) -> None:
     print("\n=== Bonus: activate and roll back without downtime ===")
     with run.timed("bonus: activate and roll back"):
-        bonus_exam_marks(run, gv, url)
+        bonus_exam_marks(run, gv)
         bonus_attendance(run, gv, url)
 
 
@@ -695,6 +705,7 @@ def main() -> int:
     started = time.perf_counter()
     try:
         with throwaway_database(main_url) as demo_url:
+            run.url = demo_url
             print(f"Created {DEMO_DATABASE}; migrating it and loading the term 1 seed", flush=True)
             with run.timed("setup: migrate and load term 1"):
                 testdb.migrate(demo_url)

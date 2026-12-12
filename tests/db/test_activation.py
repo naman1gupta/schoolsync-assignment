@@ -99,6 +99,15 @@ def view(service: Service, dataset: str = DS) -> tuple[list[str], int]:
     return names, int(counted[0])
 
 
+def base(service: Service, dataset: str = DS) -> int | None:
+    """The version recorded as the stack's base by the first activation, if it is still on the stack."""
+    row = service.conn.execute(
+        "SELECT version FROM activation_log WHERE dataset_id = %s AND base AND rolled_back_at IS NULL",
+        (dataset_id(service, dataset),),
+    ).fetchone()
+    return None if row is None else int(row[0])
+
+
 def built(service: Service, *designs: list[dict[str, Any]], dataset: str = DS) -> list[int]:
     """Save each design as a version and build it here; returns the versions."""
     saved = [service.save_version(dataset, design) for design in designs]
@@ -107,13 +116,20 @@ def built(service: Service, *designs: list[dict[str, Any]], dataset: str = DS) -
     return saved
 
 
+def live_then(service: Service, first: list[dict[str, Any]], *later: list[dict[str, Any]]) -> list[int]:
+    """The school year: the first version built and activated (term 1), then later versions saved and built (term 2).
+    Readers see the first throughout; it is the only one built when it is activated, so there is no base."""
+    (v1,) = built(service, first)
+    assert activate(service, v1) == v1
+    return [v1, *built(service, *later)]
+
+
 # -- A2: what refuses an activation -------------------------------------------------------------------------------
 
 
 def test_refused_when_a_loaded_row_would_be_rejected(service: Service) -> None:
     service.add_rows(DS, raw({7: {"Marks": "AB"}}))
-    v1, v2 = built(service, [ROLL, marks("text")], [ROLL, marks("integer")])
-    assert activate(service, v1) == v1
+    v1, v2 = live_then(service, [ROLL, marks("text")], [ROLL, marks("integer")])
 
     problem = refused(service, v2)
 
@@ -131,8 +147,7 @@ def test_refused_when_a_numeric_total_changes(service: Service) -> None:
     """A meaning swap, approved by a person as `other`: both sums change, and the refusal names marks first."""
     service.add_rows(DS, raw())
     swapped = [ROLL, marks("integer", "Marks", "max_marks"), marks("integer", "Max", "marks")]
-    v1, v2 = built(service, [ROLL, marks("integer"), MAX], swapped)
-    activate(service, v1)
+    v1, v2 = live_then(service, [ROLL, marks("integer"), MAX], swapped)
 
     problem = refused(service, v2)
 
@@ -153,11 +168,25 @@ def test_refused_when_a_numeric_total_changes(service: Service) -> None:
     assert active(service) == v1
 
 
+def test_sums_are_exact_decimal_strings_without_trailing_zeros(service: Service) -> None:
+    """999 marks of 10.00 and one of 0.5 sum to 9990.50: reported as 9990.5, never 9.9905E3. The comparison itself
+    is numeric, so 9990.5 and 9990.50 are equal."""
+    service.add_rows(DS, raw({i: {"Marks": "0.5" if i == 1 else "10.00"} for i in range(1, ROWS + 1)}))
+    swapped = [ROLL, marks("decimal", "Marks", "max_marks"), marks("integer", "Max", "marks")]
+    _, v2 = live_then(service, [ROLL, marks("decimal"), MAX], swapped)
+
+    first, second = refused(service, v2).extra["totals"]
+
+    assert (first["column"], first["active_sum"], first["new_sum"]) == ("marks", "9990.5", "50000")
+    assert (second["column"], second["active_sum"], second["new_sum"]) == ("max_marks", "50000", "9990.5")
+    assert first["students"][0] == {"student_id": "0001", "active_total": "0.5", "new_total": "50"}
+    assert first["students"][1] == {"student_id": "0002", "active_total": "10", "new_total": "50"}
+
+
 def test_refused_when_student_totals_change_but_the_sum_does_not(service: Service) -> None:
     """Students 0001 and 0002 swap ids in Alt: the column's sum holds, two students' totals don't (A2 rule 3)."""
     service.add_rows(DS, raw({1: {"Alt": "0002"}, 2: {"Alt": "0001"}}))
-    v1, v2 = built(service, [ROLL, marks("integer")], [ALT, marks("integer")])
-    activate(service, v1)
+    _, v2 = live_then(service, [ROLL, marks("integer")], [ALT, marks("integer")])
 
     problem = refused(service, v2)
 
@@ -175,25 +204,95 @@ def test_refused_when_student_totals_change_but_the_sum_does_not(service: Servic
 def test_integer_to_decimal_keeps_totals_and_activates(service: Service) -> None:
     """Version 2 also loads the half mark version 1 rejected: that row isn't loaded by both, so it isn't compared."""
     service.add_rows(DS, raw({9: {"Marks": "12.5"}}))
-    v1, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
-    activate(service, v1)
+    v1, v2 = live_then(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
 
     assert activate(service, v2) == v2
     assert stack(service) == [v1, v2]
     assert len(list(service.all_rows(DS))) == ROWS
 
 
-def test_the_first_activation_compares_nothing(service: Service) -> None:
-    """Nothing is active, so there is no "currently active version" to compare with: readers saw the highest built
-    version (2, which loads row 7), and activating version 1 (which rejects it) still succeeds (api-notes 15)."""
+# -- the first activation: compared with what readers see -------------------------------------------------------
+
+
+def test_a_first_activation_that_loses_rows_against_the_default_version_is_409(service: Service) -> None:
+    """Nothing is active, so readers see the highest built version: 2, which loads row 7. Version 1 rejects row 7, so
+    activating it is refused. Version 2 stays what readers see, now pinned as the base (A19)."""
     service.add_rows(DS, raw({7: {"Marks": "AB"}}))
-    v1, _ = built(service, [ROLL, marks("integer")], [ROLL, marks("text")])
-    assert len(list(service.all_rows(DS))) == ROWS  # the default before any activation: version 2
+    v1, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("text")])
+    assert service.rows_page(DS)["version"] == v2
 
-    assert activate(service, v1) == v1
+    problem = refused(service, v1)
 
-    assert len(list(service.all_rows(DS))) == ROWS - 1
-    assert stack(service) == [v1]
+    assert (problem.code, problem.extra["active_version"], problem.extra["rows_lost"]) == (
+        "activation_loses_rows",
+        v2,
+        1,
+    )
+    assert (active(service), base(service), stack(service)) == (v2, v2, [v2])
+    assert service.rows_page(DS)["version"] == v2
+
+
+def test_rolling_back_a_first_activation_returns_to_the_version_readers_saw(
+    fast: Service, started: Callable[..., Worker]
+) -> None:
+    """Term 1's version 1 is built, term 2's version 2 only approved: readers see version 1. Activating version 2
+    builds it, compares it with version 1 and records version 1 as the base, so rolling back returns to it. Below the
+    base there is nothing."""
+    fast.add_rows(DS, raw({9: {"Marks": "12.5"}}))
+    (v1,) = built(fast, [ROLL, marks("integer")])
+    v2 = fast.save_version(DS, [ROLL, marks("decimal")])
+    started(fast)
+
+    assert activate(fast, v2) == v2
+    assert (stack(fast), base(fast)) == ([v1, v2], v1)
+
+    assert rollback(fast, v2) == v1
+    assert fast.rows_page(DS)["version"] == v1  # explicitly: version 2, the highest built, is not the default
+    assert active(fast) == v1
+    with pytest.raises(Problem) as caught:
+        rollback(fast, v1)
+    assert caught.value.code == "nothing_to_roll_back"
+
+
+def test_readers_stay_on_what_they_saw_while_a_first_activation_builds(service: Service) -> None:
+    """The first activation pins what readers see before it builds: when its build finishes (here after a 503),
+    version 2 is the highest built version, yet readers stay on version 1 until the retry checks and switches."""
+    service.add_rows(DS, raw())
+    (v1,) = built(service, [ROLL, marks("integer")])
+    v2 = service.save_version(DS, [ROLL, marks("integer"), MAX])
+
+    assert refused(service, v2, activation_timeout_s=0.2).code == "activation_timeout"
+    service.run_next()  # the build finishes, with no activation waiting for it
+
+    assert (active(service), base(service)) == (v1, v1)
+    assert service.rows_page(DS)["version"] == v1
+    assert activate(service, v2) == v2
+    assert stack(service) == [v1, v2]
+
+
+def test_a_first_activation_when_nothing_is_built_records_no_base(
+    fast: Service, started: Callable[..., Worker]
+) -> None:
+    fast.add_rows(DS, raw())
+    v1 = fast.save_version(DS, [ROLL, marks("integer")])
+    started(fast)
+
+    assert activate(fast, v1) == v1
+
+    assert (stack(fast), base(fast)) == ([v1], None)
+    with pytest.raises(Problem) as caught:
+        rollback(fast, v1)
+    assert caught.value.code == "nothing_to_roll_back"
+
+
+def test_activating_the_version_readers_already_see_compares_nothing_and_records_no_base(service: Service) -> None:
+    """Version 2 is the highest built, so readers see it; activating it only makes that explicit."""
+    service.add_rows(DS, raw({7: {"Marks": "AB"}}))
+    _, v2 = built(service, [ROLL, marks("text")], [ROLL, marks("integer")])
+
+    assert activate(service, v2) == v2  # version 1 would show row 7, which version 2 rejects: never compared
+
+    assert (stack(service), base(service)) == ([v2], None)
 
 
 # -- row identity -------------------------------------------------------------------------------------------------
@@ -210,8 +309,7 @@ def test_a_repeated_file_and_row_loses_one_row_not_two(service: Service) -> None
     """Two raw rows share (test.csv, 5); version 2 rejects the first. Matched on (file, row) alone, both of version
     1's row 5s would meet the rejected one: 2 lost. Numbered by raw id within the pair, exactly 1 is."""
     service.add_rows(DS, duplicated({"Marks": "AB"}))
-    v1, v2 = built(service, [ROLL, marks("text")], [ROLL, marks("integer")])
-    activate(service, v1)
+    _, v2 = live_then(service, [ROLL, marks("text")], [ROLL, marks("integer")])
 
     problem = refused(service, v2)
 
@@ -252,8 +350,7 @@ def test_an_unbuilt_version_is_built_then_activated(fast: Service, started: Call
 def test_a_stale_build_is_rebuilt_before_activating(fast: Service, started: Callable[..., Worker]) -> None:
     """A raw row arrived after version 2 was built: its build no longer matches the raw fingerprint (A18)."""
     fast.add_rows(DS, raw())
-    v1, v2 = built(fast, [ROLL, marks("integer")], [ROLL, marks("decimal")])
-    activate(fast, v1)
+    _, v2 = live_then(fast, [ROLL, marks("integer")], [ROLL, marks("decimal")])
     fast.add_rows(DS, [("late.csv", 1, {"Roll": "2001", "Alt": "2001", "Marks": "3", "Max": "50"})])
     started(fast)
 
@@ -312,10 +409,9 @@ def test_a_failed_build_is_409_naming_the_job(
 
 def test_the_view_follows_activate_rollback_and_a_rebuild_of_the_active_version(service: Service) -> None:
     service.add_rows(DS, raw())
-    v1, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("integer"), MAX])
     v1_columns = ["source_file", "source_row", "student_id", "marks"]
+    v1, v2 = live_then(service, [ROLL, marks("integer")], [ROLL, marks("integer"), MAX])
 
-    activate(service, v1)
     assert view(service) == (v1_columns, ROWS)
     activate(service, v2)
     assert view(service) == ([*v1_columns, "max_marks"], ROWS)
@@ -334,8 +430,7 @@ def test_a_prepared_select_star_must_be_prepared_again_after_the_views_columns_c
     under version 1 gets an error once the view has version 2's columns; a prepared statement that names its columns
     keeps working (api-notes section 16 tells SQL consumers so)."""
     service.add_rows(DS, raw())
-    v1, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("integer"), MAX])
-    activate(service, v1)
+    _, v2 = live_then(service, [ROLL, marks("integer")], [ROLL, marks("integer"), MAX])
     name = psycopg.sql.Identifier("clean", repo.current_view(dataset_id(service)))
     star = psycopg.sql.SQL("SELECT * FROM {}").format(name)
     named = psycopg.sql.SQL("SELECT source_file, source_row, student_id, marks FROM {}").format(name)
@@ -355,8 +450,7 @@ def test_a_prepared_select_star_must_be_prepared_again_after_the_views_columns_c
 def test_nothing_else_depends_on_a_clean_table(service: Service) -> None:
     """The view is the only object built on a clean table, so a rebuild of an inactive version never meets one."""
     service.add_rows(DS, raw())
-    v1, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
-    activate(service, v1)
+    _, v2 = live_then(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
 
     assert service.build(DS, v2)["status"] == "succeeded"
     assert view(service)[1] == ROWS
@@ -372,8 +466,7 @@ def test_an_activation_between_the_check_and_the_switch_is_checked_against(
     version 2 finds the active version changed, checks again against version 3, and is refused: version 3 loads row
     7, which version 2 rejects. A18's re-check under the lock is "confirm nothing changed"."""
     service.add_rows(DS, raw({7: {"Marks": "AB"}}))
-    v1, v2, v3 = built(service, [ROLL, marks("integer")], [ROLL, marks("decimal")], [ROLL, marks("text")])
-    activate(service, v1)
+    v1, v2, v3 = live_then(service, [ROLL, marks("integer")], [ROLL, marks("decimal")], [ROLL, marks("text")])
     real = activation._compare
     raced: list[int] = []
 
@@ -397,9 +490,9 @@ def test_an_activation_between_the_check_and_the_switch_is_checked_against(
 @pytest.fixture
 def three_versions(service: Service) -> tuple[Service, list[int]]:
     service.add_rows(DS, raw())
-    versions = built(service, [ROLL, marks("integer")], [ROLL, marks("decimal")], [ROLL, marks("decimal"), MAX])
-    activate(service, versions[0])
-    return service, versions
+    return service, live_then(
+        service, [ROLL, marks("integer")], [ROLL, marks("decimal")], [ROLL, marks("decimal"), MAX]
+    )
 
 
 def test_concurrent_activations_serialize_into_one_consistent_stack(three_versions: tuple[Service, list[int]]) -> None:

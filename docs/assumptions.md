@@ -28,8 +28,10 @@ tracks which tests exist.
   `tests/api/test_failures.py::test_every_failing_value_in_order`.
 
 ### A2. Activation keeps both the column sums and every student's totals
-- **Decision.** Activation is refused (409) if any of these hold:
-  1. A row loaded by the active version is rejected by the new one (`activation_loses_rows`).
+- **Decision.** Activation compares the new version with the live build of the version readers see: the active
+  version or, when nothing is active, the default (the highest built version; A18). It is refused (409) if any of
+  these hold:
+  1. A row loaded by the version readers see is rejected by the new one (`activation_loses_rows`).
   2. Over rows loaded by both, the sum of a meaning that is an integer or decimal column in both versions differs.
      This is the `openapi.yaml` rule (`activation_changes_totals`).
   3. Both versions have a `student_id` column, and over those same rows any student's total of such a meaning
@@ -41,7 +43,8 @@ tracks which tests exist.
   rejected rows together gives a raw row the same n in every version.
 - **What is compared.** A meaning numeric in one version and text or date in the other has no sum in both, so it is
   not compared. Columns are compared by meaning, whatever their source column, and reported in the meanings' fixed
-  order. Sums are PostgreSQL `numeric`, exact, and reported as decimal strings.
+  order. Sums are PostgreSQL `numeric` and compared as such; they are reported as exact decimal strings through
+  `trim_scale`, so equal sums print the same (`9990.5`, never `9990.50` or `9.9905E3`).
 - **Evidence.** The 409 carries up to 10 rejected values, or every changed column's two sums with up to 10 students'
   old and new totals (`docs/api-notes.md` section 6). The detail names the first changed column, then the others.
 - **Why.** `openapi.yaml` gives rules 1 and 2. The brief asks that every student's total stay the same, which
@@ -50,7 +53,9 @@ tracks which tests exist.
 - **Pinned by.** `tests/db/test_activation.py::test_refused_when_a_loaded_row_would_be_rejected`,
   `::test_refused_when_a_numeric_total_changes`, `::test_refused_when_student_totals_change_but_the_sum_does_not`,
   `::test_integer_to_decimal_keeps_totals_and_activates`, `::test_a_repeated_file_and_row_loses_one_row_not_two`,
-  `::test_a_repeated_file_and_row_neither_multiplies_rows_nor_doubles_sums`; `tests/unit/test_activation.py`.
+  `::test_a_repeated_file_and_row_neither_multiplies_rows_nor_doubles_sums`,
+  `::test_sums_are_exact_decimal_strings_without_trailing_zeros`,
+  `::test_a_first_activation_that_loses_rows_against_the_default_version_is_409`; `tests/unit/test_activation.py`.
 
 ### A3. `id_unique` compares trimmed text; the build's `duplicate_id` compares typed values
 - **Decision.** Both work as the spec says, and the gap stays visible. The check treats `007` and `7` as different
@@ -237,12 +242,21 @@ tracks which tests exist.
   - After `ACTIVATION_TIMEOUT_S` (default 300), it answers a 503 `activation_timeout` problem with
     `Retry-After: 5`. The build keeps running; a retry waits for the same queued or running job rather than queueing
     another, and switches once it is done. A build that fails is a 409 `build_failed` naming the job.
-  - With nothing active there is nothing to compare with: the first activation only builds and switches
-    (`docs/api-notes.md` section 15 proposes comparing against the highest built version, which readers see).
+  - "The version readers see" is the active version or, when nothing is active, the default (the highest built
+    version). The new version is always compared with that version's live build, when there is one and it is a
+    different version: the first activation included.
+  - The first activation, when readers see another version, starts by pinning it: in one short transaction under
+    the lock, that version becomes active as the base of the stack (`activation_log.base`). Readers see no
+    difference, and no build can move them while the activation builds and checks: without the pin, the new
+    version's own build would make it the highest built, and readers would see it before it is checked. The pin stays
+    if the activation is then refused or times out, for the same reason: unpinning would hand readers the highest
+    built version, perhaps the refused one.
+  - Readers saw nothing (nothing built): no base, nothing to compare. Activating the version readers already see by
+    default: nothing to compare, no base; it only makes the pointer explicit.
   - The build and the A2 comparison run outside the per-dataset advisory lock: on 250,000 rows they take seconds,
     and holding the lock would stall the dataset's build swaps and rollbacks. The switch is one short transaction
-    under the lock that confirms nothing changed: the active version and both builds it compared (by job id) are
-    the same. If any changed, it compares again, against whatever is active now. Then it moves the pointer, pushes
+    under the lock that confirms nothing changed: the version readers see and both builds it compared (by job id)
+    are the same. If any changed, it compares again, against whatever readers see now. Then it moves the pointer, pushes
     the stack and recreates `clean.d{id}_current` (A42).
   - The raw fingerprint is checked before the comparison, not again under the lock: raw rows that arrive during an
     activation count as arriving after it, as they would a moment later (the next activation rebuilds).
@@ -257,7 +271,10 @@ tracks which tests exist.
   client's back. `docs/api-notes.md` proposes 202 with a job instead.
 - **Pinned by.** `tests/db/test_activation.py::test_a_stale_build_is_rebuilt_before_activating`,
   `::test_timeout_answers_503_and_a_retry_switches`, `::test_an_unbuilt_version_is_built_then_activated`,
-  `::test_a_failed_build_is_409_naming_the_job`, `::test_the_first_activation_compares_nothing`,
+  `::test_a_failed_build_is_409_naming_the_job`,
+  `::test_readers_stay_on_what_they_saw_while_a_first_activation_builds`,
+  `::test_a_first_activation_when_nothing_is_built_records_no_base`,
+  `::test_activating_the_version_readers_already_see_compares_nothing_and_records_no_base`,
   `::test_an_activation_between_the_check_and_the_switch_is_checked_against`,
   `::test_concurrent_activations_serialize_into_one_consistent_stack`;
   `tests/api/test_activation.py::test_activating_the_active_version_is_a_no_op`,
@@ -266,17 +283,24 @@ tracks which tests exist.
 ### A19. Activations form a stack
 - **Decision.**
   - Activate pushes; rollback pops. After v1 → v2 → v3, rolling back v3 gives v2, and rolling back v2 gives v1.
-  - Rolling back when nothing is below is a 409.
+  - The bottom of the stack is the base, when the first activation found readers seeing another version (A18).
+    Rolling back the first activation makes the base active explicitly; clearing the pointer instead would hand
+    readers the highest built version, which may be the very version rolled back.
+  - Rolling back when nothing is below is a 409: the base itself, or a first activation that found nothing built.
   - Only the active version can be rolled back. Rolling back any other version is a 409.
   - Rollback runs no totals check: it returns to a version that was accepted before. It runs under the same lock
     and recreates `clean.d{id}_current` over the version below.
   - The error order on both routes: 401, the tenancy 404, a 422 for a version that is not an integer (as in
     `GET .../versions/{version}`), a 404 for an unknown dataset or version, then 409, then 503.
 - **Why.** This matches the summary of `openapi.yaml` ("back from this active version to the one active before
-  it"), and each step can be undone in order.
+  it") and the brief ("switches back to the previous version"): after the first activation, the previous version is
+  the one readers saw. Each step can be undone in order.
 - **Pinned by.** `tests/api/test_activation.py::test_rollback_walks_back_down_the_stack`,
   `::test_rollback_with_nothing_below_is_409`, `::test_rollback_of_a_version_that_is_not_active_is_409`,
-  `::test_the_order_is_401_then_404_then_422_then_404_then_409`.
+  `::test_rolling_back_the_first_activation_returns_to_what_readers_saw`,
+  `::test_a_term_2_version_activates_and_rolls_back_to_term_1_with_readers_throughout`,
+  `::test_the_order_is_401_then_404_then_422_then_404_then_409`;
+  `tests/db/test_activation.py::test_rolling_back_a_first_activation_returns_to_the_version_readers_saw`.
 
 ### A20. Unusual raw values and request bodies
 - **Decision.**

@@ -67,8 +67,9 @@ def stack(conn: psycopg.Connection, tenant_id: str, dataset_id: int, depth: int 
     return [Entry(int(row[0]), int(row[1])) for row in rows]
 
 
-def push(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int) -> None:
-    """Make `version` active: the pointer moves and the stack grows. Under the dataset lock, with the view."""
+def push(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int, *, base: bool = False) -> None:
+    """Make `version` active: the pointer moves and the stack grows. Under the dataset lock, with the view. `base`:
+    the version readers saw by default, recorded by the first activation (A19), not activated by a request."""
     conn.execute(
         """
         INSERT INTO active_versions (tenant_id, dataset_id, version) VALUES (%s, %s, %s)
@@ -77,8 +78,8 @@ def push(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int
         (tenant_id, dataset_id, version),
     )
     conn.execute(
-        "INSERT INTO activation_log (tenant_id, dataset_id, version) VALUES (%s, %s, %s)",
-        (tenant_id, dataset_id, version),
+        "INSERT INTO activation_log (tenant_id, dataset_id, version, base) VALUES (%s, %s, %s, %s)",
+        (tenant_id, dataset_id, version, base),
     )
 
 
@@ -267,7 +268,8 @@ def totals(conn: psycopg.Connection, active: Tables, candidate: Tables, meaning:
     loaded_by_both = _LOADED_BY_BOTH.format(active=active_rows, candidate=candidate_rows)
     summed = conn.execute(
         sql.SQL(
-            "SELECT count(*), sum(a.{m})::text, sum(c.{m})::text, sum(a.{m}) IS DISTINCT FROM sum(c.{m}) {both}"
+            "SELECT count(*), trim_scale(sum(a.{m}))::text, trim_scale(sum(c.{m}))::text,"
+            " sum(a.{m}) IS DISTINCT FROM sum(c.{m}) {both}"
         ).format(m=column, both=loaded_by_both)
     ).fetchone()
     if summed is None:  # an aggregate always returns a row
@@ -281,7 +283,8 @@ def totals(conn: psycopg.Connection, active: Tables, candidate: Tables, meaning:
                 """
                 WITH active AS (SELECT a.{s}::text AS student, sum(a.{m}) AS total {both} GROUP BY 1),
                      candidate AS (SELECT c.{s}::text AS student, sum(c.{m}) AS total {both} GROUP BY 1)
-                SELECT coalesce(a.student, c.student), a.total::text, c.total::text, count(*) OVER ()
+                SELECT coalesce(a.student, c.student), trim_scale(a.total)::text, trim_scale(c.total)::text,
+                       count(*) OVER ()
                   FROM active a
                   FULL JOIN candidate c
                     ON (a.student IS NULL) = (c.student IS NULL) AND coalesce(a.student, '') = coalesce(c.student, '')

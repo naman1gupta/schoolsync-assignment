@@ -189,7 +189,7 @@ table matches the registry, that every problem raised in `app/` uses a registere
 | `activation_loses_rows` | 409 | Activation would lose rows | Keep the active version, or change the new version so the rows in rows load; then activate again. |
 | `build_failed` | 409 | Build failed | Read the job's error, fix its cause, then activate again: it starts a new build. |
 | `not_active` | 409 | Version is not active | Only the active version can be rolled back. Roll back the version that is active. |
-| `nothing_to_roll_back` | 409 | Nothing to roll back to | This is the first version activated: activate another version instead. |
+| `nothing_to_roll_back` | 409 | Nothing to roll back to | Readers saw no other version before this one: activate another version instead. |
 | `body_too_large` | 413 | Request body too large | Send a smaller body. |
 | `invalid_approval` | 422 | Invalid approval | Fix the fields listed in errors and approve again. |
 | `invalid_cursor` | 422 | Invalid cursor | Send the next_cursor of the previous page unchanged, or leave cursor out to start from the first page. |
@@ -205,17 +205,18 @@ table matches the registry, that every problem raised in `app/` uses a registere
 Starlette ever does, the client gets a problem with the framework's status under this one code (never a code made up
 from the status phrase), and the framework's own detail is not echoed.
 
-## 15. The first activation compares nothing (proposal)
+## 15. The first activation compares against what readers saw (served; closes a gap)
 
-**Today.** The contract compares the new version with "the currently active version". Before the first activation
-there is none, so the first activation only builds and switches. But readers did see something before it: `/rows` and
-`/joins/check` read the highest built version while nothing is active. So the first activation can move readers
-from version 2 to version 1 and drop rows they could read a moment ago, with no check
-(`tests/db/test_activation.py::test_the_first_activation_compares_nothing`).
+**The gap.** The contract compares the new version with "the currently active version". Before the first activation
+there is none, yet readers do see something: `/rows` and `/joins/check` read the highest built version while nothing
+is active. Read literally, the first activation would move readers with no check (from version 2 to a version 1 that
+drops rows they could read a moment ago), and a rollback of it would have nothing to return to.
 
-**Proposal.** When nothing is active, compare against what readers currently see, the highest built version, with
-the same three rules. The switch would then never silently change what readers get, the first one included. The
-service doesn't do it today because the contract names the active version as the baseline.
+**What the service does.** It compares against the version readers see: the active one or, when nothing is active,
+the default. The first activation records that version as the base of the stack (`activation_log.base`), pinning it
+before it builds, so the new version's own build can't move readers before it is checked. Rolling back the first
+activation then makes the base active explicitly (assumptions A18, A19). The contract's wording covers this if
+"currently active" means "what readers currently get"; we suggest saying so.
 
 ## 16. `clean.d{id}_current`: the active version for SQL consumers (served, additive)
 
