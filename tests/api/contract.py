@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
 from app.config import ROOT
+from tests.logcheck import SENT_KEYS
 
 JSON, PROBLEM = "application/json", "application/problem+json"
 METHODS = ("get", "post", "put", "patch", "delete")
@@ -202,6 +203,8 @@ class ContractClient(TestClient):
     """A TestClient that checks every response against the contract before the test sees it."""
 
     def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if "x-api-key" in request.headers:
+            SENT_KEYS.add(request.headers["x-api-key"])  # the session's log check searches the logs for each
         response = super().send(request, **kwargs)
         response.read()
         check_response(request.method, request.url.path, response)

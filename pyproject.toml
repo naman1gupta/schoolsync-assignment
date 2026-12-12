@@ -28,7 +28,7 @@ select = [
 
 [tool.mypy]
 python_version = "3.11"
-files = ["app", "migrations", "scripts", "tests/unit", "tests/db", "tests/api", "tests/golden"]
+files = ["app", "migrations", "scripts", "tests/conftest.py", "tests/logcheck.py", "tests/routes.py", "tests/unit", "tests/db", "tests/api", "tests/golden"]
 plugins = ["pydantic.mypy"]
 warn_unused_configs = true
 warn_redundant_casts = true

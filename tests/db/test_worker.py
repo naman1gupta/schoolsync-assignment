@@ -3,10 +3,7 @@ staging tables, keeping a long build alive, stopping gracefully, and logging wit
 
 from __future__ import annotations
 
-import io
 import itertools
-import json
-import logging
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -17,7 +14,6 @@ from psycopg import sql
 
 from app.db import builds as build_sql
 from app.db import jobs
-from app.logging import JsonFormatter
 from app.worker import Worker
 from tests.db.building import SR, Service, column
 
@@ -236,27 +232,11 @@ def test_only_crashes_count_towards_the_limit(fast: Service) -> None:
     assert job_row(fast, job_id)[2] == jobs.EXHAUSTED.replace("{attempts}", "3")
 
 
-@pytest.fixture
-def json_logs() -> Iterator[Callable[[], list[dict[str, Any]]]]:
-    stream = io.StringIO()
-    handler = logging.StreamHandler(stream)
-    handler.setFormatter(JsonFormatter())
-    root = logging.getLogger()
-    previous = root.level
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    try:
-        yield lambda: [json.loads(line) for line in stream.getvalue().splitlines()]
-    finally:
-        root.removeHandler(handler)
-        root.setLevel(previous)
-
-
 def test_a_failed_build_logs_its_traceback_with_the_job_id_and_shows_one_sentence(
     fast: Service,
     started: Callable[..., Worker],
     monkeypatch: pytest.MonkeyPatch,
-    json_logs: Callable[[], list[dict[str, Any]]],
+    logs: Callable[[], list[dict[str, Any]]],
 ) -> None:
     fast.add_rows("students", [{"Roll": "1"}])
     version = fast.save_version("students", [ROLL])
@@ -272,15 +252,15 @@ def test_a_failed_build_logs_its_traceback_with_the_job_id_and_shows_one_sentenc
     error = fast.job(job_id)["error"]
     assert "internal detail" not in error
     assert "Traceback" not in error
-    failure = [line for line in json_logs() if line["message"] == "build failed"]
+    failure = [line for line in logs() if line["message"] == "build failed"]
     assert len(failure) == 1
     assert failure[0]["job_id"] == job_id
     assert "RuntimeError: internal detail" in failure[0]["exception"]
-    assert all(line.get("job_id") == job_id for line in json_logs() if line["message"].startswith("build "))
+    assert all(line.get("job_id") == job_id for line in logs() if line["message"].startswith("build "))
 
 
 def test_every_line_of_a_job_names_the_job_and_its_tenant(
-    fast: Service, started: Callable[..., Worker], json_logs: Callable[[], list[dict[str, Any]]]
+    fast: Service, started: Callable[..., Worker], logs: Callable[[], list[dict[str, Any]]]
 ) -> None:
     """The worker's thread has no request to take a tenant from: the job gives it one, for every line it writes."""
     fast.add_rows("students", [{"Roll": "1"}], tenant=SR)
@@ -289,7 +269,7 @@ def test_every_line_of_a_job_names_the_job_and_its_tenant(
     started(fast)
     wait_for(lambda: job_row(fast, job_id)[0] == "succeeded", "the build to succeed")
 
-    lines = json_logs()
+    lines = logs()
     of_the_job = [line for line in lines if line["job_id"] == job_id]
     assert {line["message"] for line in of_the_job} >= {"build queued", "build claimed"}
     assert {line["tenant"] for line in of_the_job} == {SR}

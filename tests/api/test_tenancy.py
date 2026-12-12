@@ -15,6 +15,7 @@ from app.api.errors import install_error_handlers
 from app.api.request_context import RequestContextMiddleware
 from app.api.tenancy import TenancyMiddleware, TenantKeys
 from tests.api.conftest import GV, KEYS, SR, key_headers, problem
+from tests.logcheck import NO_TENANCY_MIDDLEWARE
 from tests.routes import tenant_routes
 
 VERSIONS = "/v1/tenants/{tenant}/datasets/students/versions"
@@ -172,5 +173,6 @@ def test_a_tenant_route_without_the_middleware_fails_loudly() -> None:
     app.include_router(router)
     app.add_middleware(RequestContextMiddleware)
     with TestClient(app) as client:
-        response = client.get("/v1/tenants/green_valley/things", headers={"X-Api-Key": "anything"})
+        headers = {"X-Api-Key": "anything", "X-Request-ID": f"{NO_TENANCY_MIDDLEWARE}1"}  # tenant null on purpose
+        response = client.get("/v1/tenants/green_valley/things", headers=headers)
     problem(response, 500, "internal_error")

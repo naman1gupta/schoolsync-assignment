@@ -6,9 +6,7 @@ openapi.yaml, strictly.
 
 from __future__ import annotations
 
-import io
 import json
-import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -22,10 +20,10 @@ from psycopg.types.json import Jsonb
 
 from app.api.problem_codes import PROBLEM_CODES
 from app.config import ROOT, Settings
-from app.logging import JsonFormatter
 from app.main import create_app
 from scripts import testdb
 from tests.api.contract import ContractClient
+from tests.logcheck import Capture
 
 GV, SR = "green_valley", "sunrise"
 KEYS = {tenant: key for key, tenant in json.loads((ROOT / "seed" / "tenants.json").read_text()).items()}
@@ -85,21 +83,9 @@ def problem(response: Any, status: int, code: str) -> dict[str, Any]:
     return body
 
 
-@pytest.fixture
-def logs() -> Iterator[Callable[[], list[dict[str, Any]]]]:
-    """Every log line written during the test, each parsed as JSON (so a line that isn't JSON fails the test)."""
-    stream = io.StringIO()
-    handler = logging.StreamHandler(stream)
-    handler.setFormatter(JsonFormatter())
-    root = logging.getLogger()
-    previous_level = root.level
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    try:
-        yield lambda: [json.loads(line) for line in stream.getvalue().splitlines()]
-    finally:
-        root.removeHandler(handler)
-        root.setLevel(previous_level)
+@pytest.fixture(autouse=True)
+def _session_logs(session_logs: Capture) -> None:
+    """Every api test runs under the session-wide log check (tests/logcheck.py)."""
 
 
 # -- suggestions ------------------------------------------------------------------------------------------------

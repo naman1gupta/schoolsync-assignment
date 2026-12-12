@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.logging import JsonFormatter
 from tests.api.conftest import GV, KEYS, SR, key_headers, problem
+from tests.logcheck import Capture
 
 VERSIONS = "/v1/tenants/green_valley/datasets/students/versions"
 
@@ -82,3 +84,14 @@ def test_the_app_logs_everything_through_the_json_formatter(client: TestClient) 
     handlers = [h for h in logging.getLogger().handlers if isinstance(h.formatter, JsonFormatter)]
     assert handlers, "create_app should install the JSON handler"
     assert logging.getLogger("uvicorn.access").disabled
+
+
+def test_the_session_wide_log_check_sees_every_request(client: TestClient, session_logs: Capture) -> None:
+    """tests/logcheck.py checks the whole session's lines when it ends; this proves the requests are among them."""
+    before = len(session_logs.lines)
+    client.get(VERSIONS, headers=key_headers(GV, **{"X-Request-ID": "session-check"}))
+
+    new = [json.loads(line) for line in session_logs.lines[before:]]
+    assert [(e["tenant"], e["status"]) for e in new if e["request_id"] == "session-check" and "status" in e] == [
+        (GV, 200)
+    ]

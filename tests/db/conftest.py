@@ -12,6 +12,12 @@ from app.config import Settings
 from app.db.pool import open_pool
 from scripts import testdb
 from tests.db.building import Service
+from tests.logcheck import Capture
+
+
+@pytest.fixture(autouse=True)
+def _session_logs(session_logs: Capture) -> None:
+    """Every db test runs under the session-wide log check (tests/logcheck.py)."""
 
 
 @pytest.fixture(scope="session")
