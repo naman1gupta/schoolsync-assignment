@@ -1,6 +1,13 @@
 # API notes
 
-A running list of places where we would change or extend `openapi.yaml`. The contract is fixed for this assignment,
+What I'd change in `openapi.yaml`, most important first:
+1. Long work should answer 202 with a job: activation today (section 1), and the check pass of a suggestion once files are 10x bigger (section 17, measured at 22 to 30 s).
+2. Say why a suggestion needs a person: `review_reasons` on `SuggestionResult` (section 10).
+3. Let a date column accept several formats, so real dates in a second format (125 in GV attendance) aren't rejected (section 3).
+4. Make joins useful on real IDs: composite keys, examples of the rows that fail, integer-to-decimal by value (sections 4, 12, 13).
+5. Name every problem code and every failing value in the contract: the codes (section 14), `GET .../failures` (section 2), `kept` on `duplicate_id` (section 5).
+
+The numbered sections below are the full list: places where we would change or extend `openapi.yaml`. The contract is fixed for this assignment,
 so each item says what the service does today and what we propose instead.
 - **served:** an addition the service already offers. Nothing in the contract changes for existing clients.
 - **proposal:** an idea only. The service follows the contract as written.
@@ -232,3 +239,14 @@ have to follow the pointer themselves.
   "cached plan must not change result type" (PostgreSQL won't change a prepared statement's columns); name the
   columns, or prepare again (`tests/db/test_activation.py::test_a_prepared_select_star_must_be_prepared_again_after_the_views_columns_change`).
 - `raw_id` is not in the view: it changes on a re-seed, and the API never shows it.
+
+## 17. Checking a large dataset should be a job too (proposal)
+
+**Today.** `POST /suggestions` runs every check over every raw row before it answers 201, inside the request. On the
+seed that takes 1.6 s for GV attendance (250,000 rows). On a copy ten times bigger (2.5 million rows, measured, see
+`docs/scaling.md`) it took 22 to 30 s, and the API process grew by about 520 MB while it ran. That is past many
+proxies' 30 s timeout, and a few such requests at once would exhaust the API's memory.
+
+**Proposal.** Keep 201 for small datasets, and let the service answer 202 with a `job_id` above a size it states
+(for example 500,000 raw rows): the job runs the checks on the worker and ends with the `SuggestionResult` that a 201
+gives today. Clients already poll jobs for builds, so this adds no new mechanism.

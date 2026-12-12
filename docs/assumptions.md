@@ -2,8 +2,7 @@
 
 Where the brief and `openapi.yaml` leave room, this file records the reading we chose, why, and the test that pins
 it. A1 to A20 keep the numbers of the readings proposed after the data recon (#1 to #20), as decided on 2026-12-12.
-A21 onwards came up while building. A test name is planned until the phase that writes it; `docs/traceability.md`
-tracks which tests exist.
+A21 onwards came up while building. Every test named here exists: `tests/unit/test_traceability.py` checks.
 
 ### A1. Every failing value is recorded when the checks run
 - **Decision.** A check result still carries counts and up to 10 `sample_rows`. Every failing value of every check is

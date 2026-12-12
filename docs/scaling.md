@@ -1,112 +1,169 @@
-# Scaling notes
+# Scaling: 50 school groups, files 10x bigger
 
-Notes collected while building, to be written up as one page at the end. Each says what grows, how fast, and what we
-would do about it.
+What breaks first, measured, and what we would change, in order. The service as built is sized for the brief: two
+groups, 470,000 raw rows, one process.
 
-## `check_failures` grows with every check run
+## How it was measured
 
-Every suggestion stores the failing values of its run 1, and a successful approval adds run 2 beside it: runs are
-append-only (A31), so nothing is ever replaced. A dataset with many failing values that is suggested again and again
-stores them again each time. Measured: GV attendance stores 125 values per suggestion (A34); before A34 it stored
-96,071, and 22 suggestions made 2.16M rows (604 MB with its primary key).
+On an Apple M2 (8 cores, 16 GiB), PostgreSQL 16 with its default `shared_buffers` (128 MB), the service started by
+`python -m app`. The 10x dataset is GV attendance copied ten times into one dataset (2.5 million rows; each copy gets
+its own file names and a digit in front of Roll_No, so IDs stay unique), inserted in file order as the loader writes
+it. The query is at the end. Timings come from the service's own logs (`fetch_ms`, `checks_ms`, `save_ms` on
+"suggestion checked"; the job's `timings`) and the process's resident memory, sampled every 0.1 s.
 
-What we'd do, in order:
-- **Retention per suggestion.** Keep the latest run of every suggestion and the runs of the last N days; delete the
-  rest in a nightly job. A cursor names its run, so a client paging a deleted run gets a 422 `invalid_cursor` and
-  starts again from the latest run.
-- **Partitioning.** Partition `check_failures` by suggestion creation month, so retention drops a partition instead
-  of deleting rows, and old runs never slow the primary key down.
-- **The foreign key.** About half of the COPY's time is the foreign key check per row. At very large volumes a
-  deferred check, or none (the suggestion row is written in the same transaction), would halve it.
+| Operation | 1x: GV attendance, 250,000 rows | 10x: 2,500,000 rows |
+| --- | --- | --- |
+| `POST /suggestions` (every check, every row) | 1.6 s: read 0.66, checks 0.96 | **22 to 30 s**: read 11.7 to 18.8, checks 10.4 to 10.9 |
+| API process memory during the check pass | about +65 MB (81 MB to 147 MB) | **about +520 MB** (83 MB to 601 MB) |
+| Build, as the job measures it | 2.2 s (median of 5) | 25 to 29 s: read 7.6, reject 3.8, load 8.7, index 8.4 |
+| Join check, the dataset with itself on student_id | 46 ms | 0.37 to 0.43 s |
+| `GET /rows`, a page of 1,000 | 10 to 42 ms | 5 to 24 ms |
 
-## What the check pass holds in memory
+Two runs at 10x. The slower read (18.8 s) was the first, when the 10x rows sat interleaved with other rows on disk;
+reloaded in file order it took 11.7 s. Reading raw rows grows faster than linearly once `raw_records` (1.4 GB here)
+no longer fits in memory, and how a dataset's rows lie on disk matters.
 
-The checks run in one pass over the streamed raw rows (`app/domain/checks.py`). Most of what they keep is bounded:
-counters, and up to 10 sample rows per check. Two structures grow with the data, and the service keeps one list on
-top of them. Measured with tracemalloc, each against the same run without it:
+At 50 groups the size is roughly: 50 groups x about 185,000 raw rows each today x 10 = 93 million raw rows, about
+45 GB of `raw_records` (about 500 bytes a row with its indexes, measured), and about 15 GB for one built version of every
+dataset (GV attendance's clean table is about 160 bytes a row with its indexes).
 
-| What | Holds | Worst case | 250,000 rows | 2.5M rows (10x) |
+## What breaks first
+
+1. **The check pass, inside the request.** At 10x one suggestion holds an HTTP request for 22 to 30 s, past many
+   proxies' 30 s timeout, and grows the API process by about 520 MB. Most of that is the `id_unique` key set (440 MiB
+   estimated with tracemalloc, see below). Three large suggestions at once would take 1.5 GB in the API process.
+2. **Reading raw rows once they outgrow memory.** The read is half the check pass and a quarter of the build, and it
+   is the part that grew faster than the row count (0.66 s to 11.7 to 18.8 s).
+3. **The queue at the start of a term.** Builds stay inside the brief's 60 s even at 10x (25 to 29 s), but two worker
+   threads take jobs first come, first served. If all 50 groups uploaded at once, 200 builds would queue (about
+   35 s of building per group at 10x, mostly attendance), and the last group would wait about 15 minutes, even for a
+   40-row table.
+4. **Storage that only grows.** Every built version keeps its clean tables, and every check run keeps its failing
+   values. Nothing is ever deleted.
+
+Join checks and paged reads are not a concern: they stay well under a second at 10x.
+
+## What we would change, in order
+
+### 1. Take the check pass out of the request, and bound its memory
+
+- **Run large check passes as jobs.** Above a stated size, `POST /suggestions` answers 202 with a job that ends with
+  the `SuggestionResult` (proposed in `docs/api-notes.md` section 17; it changes the contract). The memory then sits
+  in the worker, which runs a bounded number of them.
+- **Hash the IDs.** Keep a 16-byte digest of each full ID instead of its strings: 440 MiB becomes about 200 MiB at
+  2.5 million rows. A collision could hide a repeat, at odds near 1 in 10^26. Or count repeats in SQL with
+  `row_number()` over the ID, as the build's `duplicate_id` already does, which spills to disk instead of memory.
+- **Spool what is held.** The failure list and the `date_ambiguous` buffer go to a `SpooledTemporaryFile` in COPY's
+  text format (in memory up to a cap, on disk beyond), and the save transaction COPYs straight from it.
+
+What the check pass holds today, measured with tracemalloc against the same run without each structure:
+
+| What | Holds | Worst case | 250,000 rows | 2.5 million rows |
 | --- | --- | --- | --- | --- |
-| `id_unique` key set (`_IdChecks.seen`) | every full ID seen so far | one ID per row, always (it is needed whether the check passes or not) | 44 MiB for GV attendance's real (Roll_No, Date) IDs, 183 bytes a row | about 440 MiB |
-| `date_ambiguous` buffer (`_HeldTally.held`) | each ambiguous date, until a date that reads only one way settles the day/month order (A34) | one value per row, when every date is ambiguous | 76 MiB, 320 bytes a value | 765 MiB (measured) |
-| the service's failure list (`run_checks_on_rows`) | every failing value of every check, until the save transaction COPYs them | one per check per row | 320 bytes a value | |
+| `id_unique` key set (`_IdChecks.seen`) | every full ID seen so far | one per row, always | 44 MiB (183 bytes a row) | about 440 MiB |
+| `date_ambiguous` buffer (`_HeldTally.held`) | ambiguous dates, until a date that reads one way only settles the order (A34) | one per row, if every date is ambiguous | 76 MiB (320 bytes a value) | 765 MiB |
+| the failure list (`run_checks_on_rows`) | every failing value, until the save COPYs it | one per check per row | 320 bytes a value | |
 
-The `date_ambiguous` buffer in practice:
-- Each held value is a `Failure` with its `RowRef`, the row's own copy of the file name, and the raw value: about
-  320 bytes. The worst case was measured on synthetic rows shaped like the seed (a new string per row for the file
-  name and the value, as psycopg returns them).
-- On the term 1 seed it never holds much. In every column whose check passes, a date settled the order by the third
-  value (at most 2 held). In the one column whose check fails, Sunrise exam_marks `Exam_Date`, it holds all 8,640
-  values (about 2.6 MiB), and those are stored anyway.
-- When the check fails, the held values go into the service's failure list: the same objects, not copies. So the
-  buffer then adds almost nothing (78 MiB with the list against 76 MiB without, at 250,000 rows). It costs extra
-  memory only while it holds dates that a later date then makes harmless: at most one per row read before that date.
+On the seed, the date buffer never holds much: a date settles the order by the third value in every column whose
+check passes, and in the one column whose check fails (Sunrise `Exam_Date`, 8,640 values, 2.6 MiB) the held values
+become the stored failures, the same objects. Every held value also carries its own copy of the file name (75 of the
+320 bytes): one shared string per file in `stream_rows` would cut the buffer and the list by a quarter.
 
-What we'd do at 10x, in order:
-- **Share the file name.** Every held value, failure and sample keeps its own copy of `source_file` (about 75 of
-  the 320 bytes). One dict in `stream_rows`, mapping each name to a single string, cuts the buffer and the failure
-  list by about a quarter, and changes nothing else.
-- **Spill the buffer and the failure list to disk.** Write them to a `tempfile.SpooledTemporaryFile` in COPY's text
-  format: in memory up to a cap (say 32 MB), on disk beyond it. The save transaction COPYs straight from the file.
-  The date buffer gets a spool of its own: discarded when a date settles the order, appended to the main one when the
-  check fails. `app/domain` stays pure: the service passes in the sink and a factory for holders.
-- **Or a temp table, with care.** The check pass runs in a read-only transaction, which takes no lock and writes
-  nothing, and PostgreSQL refuses `CREATE TABLE` there, even for a temporary table (tested). A temp table created
-  before that transaction does work: a read-only transaction may write to temporary tables (tested). But a temp
-  table belongs to one connection, and today the pass and the save transaction take separate connections from the
-  pool, so the service would have to hold one connection for both. The spooled file avoids that.
-- **For `id_unique`:** keep a 16-byte digest of each ID instead of its strings (83 bytes a row; a collision could
-  hide a repeat, at odds near 1 in 10^26 for 2.5 million IDs), or count the repeats in SQL with `row_number()` over
-  the ID, which spills to disk instead of filling memory. The build's `duplicate_id` already works that way.
+### 2. Partition `raw_records` by group and dataset
 
-## A build reads the whole dataset in one transaction
+Every check pass and build reads one dataset's rows. Partitioned by list on `tenant_id`, then by `dataset`, that read
+touches only its own partition, rows of one dataset stay together on disk (the 11.7 s against 18.8 s above), and an
+old group or dataset can be detached instead of deleted. It changes the loader's table (the primary key must include
+the partition key, so it becomes `(tenant_id, dataset, id)`), so it is the loader's owners' change to make; the
+service only needs its `(tenant_id, dataset, source_file COLLATE "C", source_row, id)` index on every partition.
 
-A build reads every raw row of the dataset into a temporary table of cast values, then finds rejections, loads,
-indexes and analyzes, all in one transaction. Measured with `make bench` on an M2 with 16 GiB: GV attendance (250,000
-rows) builds in about 2.0 s (read 0.73, reject 0.31, load 0.53, index 0.36, analyze 0.10, swap 0.02). The time is
-linear in rows, so 10x the rows would take about 20 s, with the temporary table and the sort for `duplicate_id`
-spilling to disk beyond `BUILD_WORK_MEM` (64 MB).
+### 3. Incremental, per-file builds
 
-What we'd do, in order:
-- **Raise `BUILD_WORK_MEM`** for large datasets, so the duplicate check's sort stays in memory. It is set per build
-  transaction only (`SET LOCAL`), so it doesn't change any other connection.
-- **Build in chunks of `source_file`.** Every step except `duplicate_id` works row by row, so a build could cast and
-  load one file at a time, then find duplicates across the whole staging table using its index.
-- **Partition `raw_records` by tenant and dataset.** A build reads one dataset's rows. With many datasets, a
-  partition per dataset keeps that read from touching anyone else's pages.
+A build today casts every raw row of the dataset. Raw rows arrive a file at a time (term 2 added two files and
+changed none), so a rebuild of the same version could copy the previous build's rows for every file whose fingerprint
+(row count and highest raw id) is unchanged, cast only the new or changed files, and then run `duplicate_id` across
+the whole staging table, which needs only the typed ID columns and their index. After term 2's load, rebuilding
+GV exam_marks v1 (activation rebuilds when the raw rows changed) would cast the 10,000 new rows instead of 30,000. A
+new version changes the design, so it still casts everything.
 
-## Join checks count values, never join rows
+### 4. The worker as its own process, fair between groups
 
-A join check groups each side by the column's value and joins only the two aggregates (A41), in one statement. Its
-cost is one scan and one aggregate per side: linear in the two tables' rows, whatever the join's shape. Measured on
-the dev database (median of 5):
-- GV attendance (249,875 rows) to students (2,001): 31 ms.
-- GV attendance to itself: 46 ms. Joining the rows instead would produce 31,218,887 rows (2,000 students, about 125
-  rows each, squared), and a many-to-many join of a 10x table would produce 100x that.
-- GV exam_marks (20,000) to students: 16 ms.
+`app/worker.py` needs only the settings and a database URL, so it can run as its own process, scaled apart from the
+API, with the API's own worker threads turned off (a setting to add: `BUILD_WORKERS` is 1 to 32 today). Two
+changes to the claim query make it fair:
+- **Take the oldest job of the group with the fewest running jobs**, not the oldest job overall, so one group
+  uploading many files can't hold every worker.
+- **Cap running jobs per group** (say 2), and order small datasets (by raw row count) before large ones within a
+  group, so a 40-row table never waits behind a 2.5-million-row one.
+The PostgreSQL queue itself stays: a claim is one indexed `UPDATE ... SKIP LOCKED`, far from a bottleneck at a few
+hundred builds a day, and a job's success is recorded in the same transaction as the build's swap. Builds use the database's CPU and memory, so the
+number of workers follows the database's capacity, not the API's.
 
-At 10x the rows the check stays a pair of scans, so about 0.3 to 0.5 s (extrapolated from these numbers, not
-measured). What we'd add, if checks became frequent:
-- **An index on each join column** (`CREATE INDEX ... ON clean.d{id}_v{n} (student_id)`, made by the build for
-  columns that are often joined), so the aggregates become index-only scans.
-- **Cache the per-value counts per built version.** A clean table never changes after its swap, so the aggregate
-  of a (version, column) can be kept until the next build of that version replaces it.
+### 5. Clean tables: how many, and a retention rule
 
-## Clean tables: one pair per built version, kept forever
+Each built version is two tables, three indexes and their TOAST tables: 9 catalog relations, plus one view per
+activated dataset (counted in `pg_class`). 50 groups x 4 datasets x 10 built versions a year is 4,000 tables and
+18,000 relations, and about 150 GB at 10x if nothing is dropped. PostgreSQL copes with that catalog, but backups,
+autovacuum and the disk don't need it. The rule:
+- **Keep** the active version, the versions a rollback could return to (the top 3 entries of the activation stack,
+  the base included), the highest built version (what readers see when nothing is active) and anything built in the
+  last 7 days.
+- **Drop the rest nightly**, `_rej` tables first, each under the dataset's lock like a swap. A dropped version reads
+  as 409 `not_built` and can be built again at any time: its design is immutable and `raw_records` is kept.
+That leaves about 4 built versions per dataset: 800 versions, 1,600 tables, about 60 GB at 10x.
 
-Every built version keeps its clean table and its `_rej` table, so they can coexist and be activated or rolled back
-(decision 6). Measured: GV attendance v1 is 40 MB with its indexes (20 MB of rows); its raw rows are 15 MB of JSONB.
-Ten versions of a dataset that size would hold 400 MB.
+### 6. Stored check failures: retention
 
-What we'd do:
-- **Drop clean tables of versions that are neither active nor among the last N built**, with a nightly job under the
-  dataset lock. A dropped version reads as 409 `not_built` and can be rebuilt from `raw_records` at any time, since
-  the saved design is immutable.
-- **Drop `_rej` tables first**: they are small, but they are only needed while someone is fixing the source.
+Every suggestion stores the failing values of its run 1, and a successful approval adds run 2; runs are append-only
+(A31). Measured: GV attendance stores 125 values per suggestion; before A34 it stored 96,071, and 22 suggestions made
+2.16 million rows (604 MB with the primary key). At 10x the same dataset stores 1,250.
+- **Keep the latest run of every suggestion, and every run of the last 30 days**; delete the rest nightly. A cursor
+  names its run, so a client paging a deleted run gets 422 `invalid_cursor` and starts again from the latest one.
+- **Partition `check_failures` by month** of the suggestion, so retention drops a partition instead of deleting rows.
+- About half of the save's COPY time is the foreign key check per row; at large volumes it can go (the suggestion is
+  written in the same transaction).
 
-## Builds share the database with requests
+### 7. PgBouncer, and the advisory lock
 
-`BUILD_WORKERS` (default 2) threads build at once, each holding one connection, plus one connection for heartbeats.
-A build's statements can take seconds and use `BUILD_WORK_MEM` each, while API requests are short reads. If builds
-slowed requests down, we would run the worker as its own process (`app/worker.py` needs only the settings and a
-connection string) against the same database, or a read replica for `/rows`, and keep `BUILD_WORKERS` low.
+At 50 groups the API and the workers would sit behind PgBouncer in transaction mode. What already fits:
+- The one advisory lock, per dataset (`app/db/datasets.py`), is `pg_advisory_xact_lock`: it ends with the
+  transaction, so it never outlives the server connection PgBouncer lends. It is keyed by `dataset_id`, a surrogate,
+  so two groups never share a lock.
+- Builds and activation set `work_mem` and their timeouts with `SET LOCAL`; the check pass's
+  server-side cursor lives inside its transaction; jobs are claimed with `FOR UPDATE SKIP LOCKED`. Nothing uses
+  `LISTEN`.
+What would change:
+- **The pool sets `statement_timeout` and `application_name` per session** when it opens a connection
+  (`app/db/pool.py`). Through PgBouncer they would leak to other clients or be lost. Set them on the database role
+  (`ALTER ROLE ... SET statement_timeout`), or with `SET LOCAL` in each transaction.
+- **psycopg prepares a statement after its fifth use.** PgBouncer 1.21 or later with `max_prepared_statements`
+  handles that; with older versions set `prepare_threshold=None`.
+- **SQL readers of `clean.d{id}_current`** should not prepare `SELECT *` (`docs/api-notes.md` section 16).
+
+### 8. Observability
+
+Today: one JSON log line per request (`request_id`, `tenant`, `method`, `path`, `status`, `duration_ms`); one per
+check pass (`rows`, `failures`, `fetch_ms`, `checks_ms`, `save_ms`); and the job's timings per build step, stored on
+the job and logged with `job_id`. That was enough to take every number on this page. At 50 groups we would add:
+- **Metrics**, by group and dataset: request latency by route, check-pass rows a second and peak memory, queue depth
+  and the age of the oldest queued job, build time by step, rejected rows a build, activation refusals, and the size
+  of schema `clean` and of `check_failures`.
+- **Alerts**: the oldest queued job older than 5 minutes; a job claimed again after a crash; a failed build; a build
+  that rejects more than its usual share; the disk.
+- **Tracing** (OpenTelemetry) from a request to the job it queued, and `pg_stat_statements` for the slowest SQL.
+
+## The 10x dataset
+
+```sql
+INSERT INTO raw_records (tenant_id, dataset, source_file, source_row, row_data)
+SELECT r.tenant_id, 'attendance_x10', 'x' || g || '_' || r.source_file, r.source_row,
+       r.row_data || jsonb_build_object('Roll_No', g::text || (r.row_data ->> 'Roll_No'))
+  FROM generate_series(0, 9) AS g
+ CROSS JOIN LATERAL (SELECT * FROM raw_records
+                      WHERE tenant_id = 'green_valley' AND dataset = 'attendance'
+                      ORDER BY source_file COLLATE "C", source_row, id) AS r
+ ORDER BY g, r.source_file COLLATE "C", r.source_row, r.id;
+```
+
+Run it on a test database only (it adds 2.5 million rows), then post `suggestions/term_1/green_valley_attendance.json`
+with `dataset` set to `attendance_x10` and build the version it returns.
