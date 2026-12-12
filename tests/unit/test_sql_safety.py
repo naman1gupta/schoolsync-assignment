@@ -24,12 +24,22 @@ def _is_literal(node: ast.expr) -> bool:
     return isinstance(node, ast.BinOp) and _is_literal(node.left) and _is_literal(node.right)
 
 
+def _is_composed_sql(node: ast.expr) -> bool:
+    """sql.SQL(<literal>) (or SQL(<literal>)): psycopg's composition, whose .format() quotes what it inserts."""
+    if not isinstance(node, ast.Call) or len(node.args) != 1 or not _is_literal(node.args[0]):
+        return False
+    func = node.func
+    return (isinstance(func, ast.Attribute) and func.attr == "SQL") or (isinstance(func, ast.Name) and func.id == "SQL")
+
+
 def _is_built_string(node: ast.expr) -> bool:
     if isinstance(node, ast.JoinedStr):
         return any(isinstance(part, ast.FormattedValue) for part in node.values)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
         return not _is_literal(node)
-    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        return not _is_composed_sql(node.func.value)
+    return False
 
 
 def built_sql_calls(source: str, filename: str = "<string>") -> Iterator[str]:
@@ -50,6 +60,9 @@ def built_sql_calls(source: str, filename: str = "<string>") -> Iterator[str]:
         'conn.execute("SELECT * FROM {}".format(table))',
         'cur.execute("SELECT * FROM " + table)',
         'sql.SQL(f"DROP TABLE {name}")',
+        'conn.execute("DROP TABLE {}".format(name))',
+        "conn.execute(sql.SQL(text).format(sql.Identifier(name)))",
+        'conn.execute(sql.SQL("DROP TABLE " + name).format())',
     ],
 )
 def test_the_guard_catches_built_sql(code: str) -> None:
@@ -63,6 +76,7 @@ def test_the_guard_catches_built_sql(code: str) -> None:
         'conn.execute("SELECT 1 " "FROM t")',
         'conn.execute("SELECT 1 " + "FROM t")',
         'sql.SQL("SELECT * FROM {}").format(sql.Identifier(name))',
+        'conn.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(name)))',
         "op.execute(statement)",
     ],
 )
