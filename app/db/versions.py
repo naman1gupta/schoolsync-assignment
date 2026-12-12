@@ -2,7 +2,7 @@
 
 schema_versions is append-only (a trigger refuses UPDATE, DELETE and TRUNCATE). Versions are numbered 1, 2, 3 per
 dataset; the caller holds the dataset lock (app.db.datasets.lock) while it reads the latest and inserts the next, so no
-number is skipped or used twice (decision 8).
+number is skipped or used twice (ADR 0001 decision 1, A32).
 """
 
 from __future__ import annotations

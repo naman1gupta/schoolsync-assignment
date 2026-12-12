@@ -1,4 +1,4 @@
-"""Tenancy: the ONE place that decides which school group a request belongs to (decision 10, A14, A21).
+"""Tenancy: the ONE place that decides which school group a request belongs to (ADR 0001 decision 6, A14, A21).
 
 A pure ASGI middleware in front of every /v1/tenants/... path. It runs before routing and before FastAPI reads the
 body, so the order is always:

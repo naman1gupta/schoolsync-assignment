@@ -28,7 +28,7 @@ from functools import cache
 from typing import Final, Literal, TypeAlias
 
 TRIM_CHARS: Final = " \t\n\r\f\v"
-"""Exactly what trim() removes: space, tab, newline, carriage return, form feed, vertical tab (decision 2). Not
+"""Exactly what trim() removes: space, tab, newline, carriage return, form feed, vertical tab (A7). Not
 str.strip()'s default, which also removes U+00A0, U+2003, U+0085, U+001C to U+001F and more; not btrim()'s default,
 which removes spaces only."""
 

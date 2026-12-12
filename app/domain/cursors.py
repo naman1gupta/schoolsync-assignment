@@ -1,4 +1,4 @@
-"""Opaque page cursors for GET /rows, GET /rejected and GET /suggestions/{id}/failures (decision 11; keyset pagination).
+"""Opaque page cursors for GET /rows, GET /rejected and GET /suggestions/{id}/failures (A16; keyset pagination).
 
 A cursor is the base64url form (no padding) of compact JSON: {"k": kind, "d": dataset, "v": version, "f": source_file,
 "r": source_row, "i": raw id}, plus "c" (the column) for /rejected. The next page starts just after that row or item.

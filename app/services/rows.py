@@ -1,10 +1,10 @@
 """Reading built versions: GET .../rows and GET .../rejected.
 
-The order of answers (CLAUDE.md "Error order"): FastAPI's own 422s (version not an integer, limit outside 1 to 1000,
+The order of answers (A14, A16): FastAPI's own 422s (version not an integer, limit outside 1 to 1000,
 a missing version on /rejected), then a bad cursor or a cursor that contradicts the request (422), then an unknown
 dataset or version (404), then a version with no completed build (409 not_built).
 
-A cursor pins the dataset and version it was made for (decision 11). When the request names no version, the cursor's
+A cursor pins the dataset and version it was made for (A16). When the request names no version, the cursor's
 version is read, so a client paging through the default version keeps reading the same one even if another becomes the
 default meanwhile. When it names a different one, or the cursor was made for another dataset, that is a 422.
 

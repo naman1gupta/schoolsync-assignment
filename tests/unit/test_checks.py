@@ -1,4 +1,4 @@
-"""The eight checks, passing and failing (openapi.yaml CheckResult; decisions 3 and 4; A3 to A6, A20)."""
+"""The eight checks, passing and failing (openapi.yaml CheckResult; A3 to A6, A15, A20)."""
 
 from __future__ import annotations
 
@@ -532,7 +532,7 @@ def test_rows_out_of_order_raise(first: RowRef, second: RowRef) -> None:
 
 
 def test_a_repeated_source_row_is_fine_when_the_raw_id_goes_up() -> None:
-    """Decision 4: (source_file, source_row) is not unique in raw_records; raw_id breaks the tie."""
+    """A15: (source_file, source_row) is not unique in raw_records; raw_id breaks the tie."""
     raw = [RawRow(RowRef("test.csv", 1, 10), {"Roll_No": "1"}), RawRow(RowRef("test.csv", 1, 11), {"Roll_No": "1"})]
 
     result = check([ROLL], raw, CN.ID_UNIQUE, None)

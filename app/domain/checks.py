@@ -1,6 +1,6 @@
 """The eight checks of a suggestion (openapi.yaml CheckResult), run in ONE pass over the dataset's raw rows.
 
-run_checks takes the rows sorted by (source_file in C order, source_row, raw id) (decision 4). It verifies that order
+run_checks takes the rows sorted by (source_file in C order, source_row, raw id) (A15). It verifies that order
 as the rows arrive and raises RowOrderError when it breaks, because two results depend on it: sample_rows lists the
 lowest failing rows first, and id_unique counts the rows that repeat an EARLIER row.
 
@@ -59,7 +59,7 @@ class CheckName(StrEnum):
 
 @dataclass(frozen=True, slots=True, order=True)
 class RowRef:
-    """Where a raw row came from, ordered the way the checks need it (decision 4).
+    """Where a raw row came from, ordered the way the checks need it (A15).
 
     Python compares strings by code point, which is the order of PostgreSQL's "C" collation over UTF-8. raw_id breaks
     ties, since (source_file, source_row) is not unique in raw_records.
@@ -75,7 +75,7 @@ class RawRow:
     """One raw_records row, as the checks see it.
 
     `values` maps each source column of the design that is PRESENT in row_data (`row_data ? key`) to its text
-    (`row_data ->> key`), which is None for a JSON null (decision 5). A key missing from `values` is missing from the
+    (`row_data ->> key`), which is None for a JSON null (A20). A key missing from `values` is missing from the
     row. Either way the value is empty; only column_exists tells the two apart.
     """
 
@@ -121,7 +121,7 @@ class CheckResult:
 
     @property
     def failure_rate(self) -> float:
-        """openapi.yaml: "failure_rate = failed / checked"; 0.0 when nothing was checked (decision 3)."""
+        """openapi.yaml: "failure_rate = failed / checked"; 0.0 when nothing was checked."""
         return self.failed / self.checked if self.checked else 0.0
 
 
@@ -143,9 +143,9 @@ def no_failures(checked: int, failed: int) -> bool:
 
 
 def at_most_one_in_a_thousand(checked: int, failed: int) -> bool:
-    """type_cast: "passes if failure_rate <= 0.001". Compared in integers, so no float rounding can move the edge
-    (decision 3): failed / checked <= 1/1000 exactly when failed * 1000 <= checked. 1 of 1,000 and 2 of 2,000 pass;
-    2 of 1,000 and 3 of 2,999 fail; nothing checked passes."""
+    """type_cast: "passes if failure_rate <= 0.001". Compared in integers, so no float rounding can move the edge:
+    failed / checked <= 1/1000 exactly when failed * 1000 <= checked. 1 of 1,000 and 2 of 2,000 pass; 2 of 1,000 and
+    3 of 2,999 fail; nothing checked passes."""
     return failed * 1000 <= checked
 
 

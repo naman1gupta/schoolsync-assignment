@@ -119,7 +119,7 @@ UPGRADE = [
         BEFORE TRUNCATE ON schema_versions
         FOR EACH STATEMENT EXECUTE FUNCTION forbid_schema_version_changes()
     """,
-    # -- check_failures: every failing value of every check, stored when the checks run (decision 15, A1).
+    # -- check_failures: every failing value of every check, stored when the checks run (A1).
     # The primary key is also the order of GET .../failures.
     """
     CREATE TABLE check_failures (
@@ -223,7 +223,7 @@ UPGRADE = [
         'Clean tables made by builds: d{dataset_id}_v{version} (rows) and ..._rej (rejected values)'
     """,
     # -- make_date_or_null: make_date that returns NULL instead of raising for a day that doesn't exist (31/02,
-    # 29/02/2025, year 0), so nothing can raise inside a build's INSERT ... SELECT (decision 7). A plain SQL
+    # 29/02/2025, year 0), so nothing can raise inside a build's INSERT ... SELECT (A7). A plain SQL
     # function without STRICT, so the planner can inline it; NULL in gives NULL out anyway.
     """
     CREATE FUNCTION make_date_or_null(y integer, m integer, d integer) RETURNS date

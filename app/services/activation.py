@@ -1,4 +1,4 @@
-"""Activate and roll back (the bonus: ADR decision 7, A2, A18, A19).
+"""Activate and roll back (the bonus: ADR 0001 decision 7, A2, A18, A19).
 
 The contract compares a new version with "the currently active version". With nothing active there is nothing to
 compare, so the first activation of a dataset is never refused (docs/api-notes.md section 15 proposes more).

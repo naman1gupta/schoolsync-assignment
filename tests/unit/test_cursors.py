@@ -1,4 +1,4 @@
-"""Page cursors (decision 11; A16): a round trip, and every kind of garbage or edit refused."""
+"""Page cursors (A16): a round trip, and every kind of garbage or edit refused."""
 
 from __future__ import annotations
 

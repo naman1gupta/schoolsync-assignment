@@ -27,7 +27,7 @@ written (its output matches the README's), `make lint`, and every test that need
 
 ## Highlights
 
-- **A 2.2 s build** of GV attendance (250,000 rows: median of 5, as the job measures it), and a 1.6 s check pass over
+- **A 2.2 s build** of GV attendance (250,000 rows: median of 5 with `RUNS=5 make bench`, as the job measures it), and a 1.6 s check pass over
   every row. A copy ten times bigger builds in 25 to 29 s, still inside the brief's 60 s.
 - **Every public test passes, on both terms**: term 1, 20 passed and the 2 term 2 tests skipped; term 2, 10 passed
   and 12 skipped. On Python 3.11 and 3.12.
@@ -64,7 +64,8 @@ The main choices, and what was decided against: [`docs/adr/0001-schema-registry-
 - **Checks in Python, builds in SQL, one rule table.** The checks stream every raw row once; the build is
   `INSERT ... SELECT` with casts generated from the same table; a Hypothesis test proves the two agree.
 - **Tenancy in one place**: a pure ASGI middleware, before routing and before the body is read. Another group's
-  objects are a 404 identical to a group that doesn't exist, and every repository still filters on the tenant.
+  objects are a 404 identical to a group that doesn't exist; repositories that read a group's rows filter on the
+  tenant, and the rest are keyed by ids resolved under it.
 - **The queue is PostgreSQL**: jobs claimed with `FOR UPDATE SKIP LOCKED`, heartbeats, re-claims fenced by the
   attempt number. A build swaps its tables in one short transaction, so readers always see a complete build.
 - **Activation is a pointer, a stack and a view.** The new version is built and compared outside the lock, against

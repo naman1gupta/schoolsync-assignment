@@ -58,6 +58,19 @@ def test_no_tracked_file_holds_a_local_path_or_an_email_address() -> None:
     assert found == []
 
 
+def test_no_tracked_file_mentions_the_local_working_notes() -> None:
+    """The working agreement used while building this is local and never committed: a reader can't open it, so the
+    code and docs cite ADR 0001's decisions and docs/assumptions.md ids instead."""
+    notes = "CLAUDE" + ".md"  # spelled in two parts, so this file doesn't name it
+    found = [
+        str(path.relative_to(ROOT))
+        for path in _tracked_text_files()
+        if notes in path.read_text(encoding="utf-8", errors="replace")
+    ]
+
+    assert found == []
+
+
 def test_the_readme_says_what_needs_createdb_and_links_the_problem_codes() -> None:
     assert "`make demo` also needs `CREATEDB`" in README
     assert "connecting to the `postgres` maintenance database" in README

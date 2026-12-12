@@ -1,4 +1,4 @@
-"""Casting (openapi.yaml "Converting values"; decision 2; A7): accept and reject tables per type, then properties."""
+"""Casting (openapi.yaml "Converting values"; A7): accept and reject tables per type, then properties."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ INTEGER, DECIMAL, BOOLEAN, DATE, TEXT = (
 # -- whitespace -------------------------------------------------------------------------------------------------
 
 TRIMMED = [" ", "\t", "\n", "\r", "\f", "\v"]
-# Python's str.isspace() is true for every one of these, so str.strip() would remove them. We keep them (decision 2).
+# Python's str.isspace() is true for every one of these, so str.strip() would remove them. We keep them (A7).
 KEPT = ["\u00a0", "\u2003", "\u3000", "\u0085", "\u1680", "\u2028", "\x1c", "\x1d", "\x1e", "\x1f"]
 
 

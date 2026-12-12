@@ -1,4 +1,4 @@
-"""Tenancy: 401, then 404, then 422, decided by one middleware before routing (decision 10, A14, A21)."""
+"""Tenancy: 401, then 404, then 422, decided by one middleware before routing (ADR 0001 decision 6, A14, A21)."""
 
 from __future__ import annotations
 

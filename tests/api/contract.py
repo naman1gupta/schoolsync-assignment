@@ -5,7 +5,7 @@ and content type, and validates the body with JSON Schema Draft 2020-12, resolvi
 fails as soon as a body drifts from the contract, whatever the test itself was looking at.
 
 The schemas are checked STRICTLY. openapi.yaml doesn't set additionalProperties, so as written it would accept any
-extra key; the exact-shape rule (CLAUDE.md) says our objects carry exactly the contract's keys. So in the copy checked
+extra key; our objects carry exactly the contract's keys (docs/assumptions.md A33). So in the copy checked
 here every object schema that lists properties gets additionalProperties: false. Two exceptions, both documented in
 docs/api-notes.md: a Problem may carry extension members (RFC 9457), and VersionDetail carries `changes`.
 

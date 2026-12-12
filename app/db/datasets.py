@@ -1,7 +1,7 @@
 """The datasets registry, and the per-dataset lock. Every function takes the tenant and filters on it.
 
 A dataset's surrogate id (dataset_id) names its clean tables and keys its lock; the client's dataset name is only ever
-a query parameter (decision 6).
+a query parameter (ADR 0001 decision 2).
 """
 
 from __future__ import annotations
@@ -45,8 +45,9 @@ def lock(conn: psycopg.Connection, dataset_id: int) -> None:
     dataset_id.
 
     Everything that decides what a dataset's latest version is, or which tables are live, holds it: saving a version
-    (decision 8), and later swapping in a build and switching the active version. Inside it, "the latest version" can't
-    change under the code that reads it. It must be called inside a transaction; it waits for the holder to finish.
+    (ADR 0001 decision 1, A32), and later swapping in a build and switching the active version. Inside it, "the
+    latest version" can't change under the code that reads it. It must be called inside a transaction; it waits for
+    the holder to finish.
     """
     if conn.autocommit and conn.info.transaction_status == TransactionStatus.IDLE:
         # In autocommit mode outside a transaction block, the lock would end with this very statement.

@@ -266,9 +266,14 @@ flowchart LR
   (`app/domain/casting.py`), and a Hypothesis test proves they agree.
 - **Where tenancy is enforced.** In one place: a pure ASGI middleware (`app/api/tenancy.py`) on every
   `/v1/tenants/{tenant}/` path, before routing and before the body is read. A missing or unknown key is 401;
-  a key for another school group is 404, the same 404 as a group that doesn't exist. Every repository function
-  still takes the tenant and filters on it, and table and column names are only ever built from surrogate ids and
-  a fixed set of meanings through `psycopg.sql.Identifier`, never from client strings.
+  a key for another school group is 404, the same 404 as a group that doesn't exist. Every repository function that
+  reads a group's own rows (datasets, versions, suggestions, failures, raw rows, jobs as the API reads them) still
+  takes the tenant and filters on it. The exceptions are keyed by an id already resolved under the tenant: clean
+  tables and views take a `dataset_id` found by `datasets.find(tenant, name)` (`app/db/clean.py`,
+  `app/db/activation.py`, `app/db/builds.py`, and `datasets.lock`); the worker's job lifecycle (`app/db/jobs.py`
+  `claim`, `heartbeat`, `succeed`, `fail`, `requeue`) serves every group by design and carries each job's tenant
+  from its row. Table and column names are only ever built from surrogate ids and a fixed set of meanings through
+  `psycopg.sql.Identifier`, never from client strings.
 
 ## How wrong suggestions are caught
 
@@ -288,8 +293,8 @@ From [`docs/demo-output.md`](docs/demo-output.md), which `make demo` regenerates
 
 ## Performance
 
-`make bench` times the check pass and a full build of GV attendance (250,000 rows), median of 5 runs, against the
-running service:
+`make bench` times the check pass and a full build of GV attendance (250,000 rows) against the running service,
+and reports the median of `RUNS` runs (3 by default; the numbers below are `RUNS=5 make bench`):
 
 | Step | Median |
 | --- | --- |
@@ -324,7 +329,7 @@ The suite has about 1,330 tests and passes on Python 3.11 and 3.12. To run one l
 ```
 
 ```bash
-make test PYTEST_ARGS="tests/db -k activation"
+.venv/bin/python -m pytest tests/db -k activation
 ```
 
 ## Operations
@@ -336,8 +341,9 @@ make test PYTEST_ARGS="tests/db -k activation"
   echoed in the response header and in every problem body.
 - **Health.** `GET /healthz` (no key) is 200 when the database answers, 503 when it doesn't.
 - **Jobs survive crashes.** A running job heartbeats every `JOB_HEARTBEAT_S`; one silent for `JOB_STALE_AFTER_S` is
-  claimed again, up to `JOB_MAX_ATTEMPTS` crashed claims. On startup, stale running jobs are queued again; a graceful
-  stop hands its jobs back without using up an attempt.
+  claimed again by any worker (a restarted process included), up to `JOB_MAX_ATTEMPTS` crashed claims; start-up
+  itself requeues nothing, it only drops staging tables no running job owns. A graceful stop hands its jobs back
+  without using up an attempt.
 - **Errors.** Every error is `application/problem+json` with a `type` naming its code and a `detail` saying what to
   do next. The codes: [`docs/api-notes.md` section 14](docs/api-notes.md#14-problem-codes-served).
 - **The contract.** `GET /openapi.yaml` returns `openapi.yaml` byte for byte (works offline). `GET /docs` is Swagger
@@ -369,7 +375,7 @@ app/
   config.py, logging.py  settings from the environment; JSON logs with request, tenant and job ids
   api/                   tenancy middleware, problem+json errors and codes, schemas, thin routes
   domain/                pure rules, no I/O: casting, checks, decisions, versioning, joins, cursors, activation
-  db/                    repositories (every one takes the tenant), SQL casts, builds, jobs, migrations check
+  db/                    repositories (tenant-scoped, or keyed by an id resolved under the tenant), SQL casts, builds, jobs
   services/              orchestration: suggestions, versions, builds, rows, joins, activation
   worker.py              the Postgres-backed job runner
 migrations/              Alembic, raw SQL
@@ -387,6 +393,9 @@ openapi.yaml, seed/, suggestions/   given with the assignment, unchanged
   `brew services start postgresql@16`), or the role and databases from the quick start aren't there yet.
 - **"refusing to wipe database ...".** `TEST_DATABASE_URL` must name a database whose name contains `test` and that
   is not `DATABASE_URL`'s, because the tests wipe it.
+- **`must be owner of schema public` (or of a table) when the tests start.** `make test` recreates the public schema
+  of `TEST_DATABASE_URL`'s database, so its role must own that database:
+  `psql -d postgres -c "ALTER DATABASE schoolsync_test OWNER TO schoolsync"`.
 - **`make test` runs the public tests against your dev server.** Any service answering at `BASE_URL` is used as is.
   Stop it (or set `BASE_URL` elsewhere) to get a throwaway server; and free port 8000 before `make run` if something
   else holds it.

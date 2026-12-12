@@ -1,4 +1,4 @@
-"""One test per trap in CLAUDE.md, on a few synthetic rows shaped like the real data.
+"""One test per trap of the seed (docs/data-recon.md section 1), on a few synthetic rows shaped like the real data.
 
 Each uses the real suggestion files and the approvals a person makes in the public kit (tests/suggestions.py). The
 full-size numbers (2001, 125 of 250,000, ...) are pinned against the seed itself in tests/golden.

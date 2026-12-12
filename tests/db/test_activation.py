@@ -1,5 +1,5 @@
-"""Activate and roll back on a real database (decision 12; A2, A18, A19): what is compared, how rows are matched,
-when a build is (re)made, the 503 and the retry, the view for SQL consumers, and two activations at once."""
+"""Activate and roll back on a real database (ADR 0001 decision 7; A2, A18, A19): what is compared, how rows are
+matched, when a build is (re)made, the 503 and the retry, the view for SQL consumers, and two activations at once."""
 
 from __future__ import annotations
 

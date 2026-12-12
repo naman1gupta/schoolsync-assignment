@@ -1,4 +1,4 @@
-"""The build worker: BUILD_WORKERS threads that claim jobs from the jobs table and run them (decision 9).
+"""The build worker: BUILD_WORKERS threads that claim jobs from the jobs table and run them (ADR 0001 decision 5, A38).
 
 - Each build thread holds its own connection. When idle it polls every JOB_POLL_S (about 200 ms): it first fails any
   stale job that has used all its attempts (and drops that job's staging tables), then claims a job (app/db/jobs.py:
@@ -9,7 +9,8 @@
 - Orphaned staging tables (a build attempt that died before its swap) are dropped by a sweep when the worker starts,
   and after each job that did not succeed.
 - stop() is graceful: no new claims; a build in progress gets `grace_s` to finish; after that its statement is
-  cancelled and its job goes back to the queue (the attempt still counts) for the next worker to run from the start.
+  cancelled and its job goes back to the queue for the next worker to run from the start. That uses up no attempt
+  (A38): `stops` takes the claim back off the crash count, while `attempts` still fences out this worker.
 
 Logs of a job carry its job_id and tenant (app.logging.job_context); a traceback goes only to the log.
 """

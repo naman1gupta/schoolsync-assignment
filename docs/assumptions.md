@@ -718,7 +718,7 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
     the switch also takes. Nothing uses `DROP ... CASCADE` or `CREATE OR REPLACE VIEW` (which can't drop columns).
   - The view is the only object built on a clean table, so a rebuild of a version that is not active never meets
     one.
-- **Why.** Decision 12 asks for the view, for SQL consumers. Without the drop in the swap, `DROP TABLE` of the old
+- **Why.** ADR 0001 decision 7 includes the view, for SQL consumers. Without the drop in the swap, `DROP TABLE` of the old
   build fails while the view reads it; with `CASCADE` the view would vanish silently. A prepared `SELECT *` must be
   prepared again when the columns change (`docs/api-notes.md` section 16).
 - **Pinned by.** `tests/db/test_activation.py::test_the_view_follows_activate_rollback_and_a_rebuild_of_the_active_version`,

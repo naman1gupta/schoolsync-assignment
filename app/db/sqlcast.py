@@ -1,13 +1,13 @@
 """SQL casting, generated from app.domain.casting's rule table, so a build converts exactly as the checks do
-(decision 1).
+(ADR 0001 decision 3).
 
 For each column of a design, cast_query writes SQL that turns its raw text (`row_data ->> key`) into:
-- the trimmed text: btrim with exactly casting.TRIM_CHARS, never btrim's default (decision 2);
+- the trimmed text: btrim with exactly casting.TRIM_CHARS, never btrim's default (A7);
 - `empty`: missing, whitespace only, or one of the column's empty_values (casting.non_empty);
 - `value`: the typed value, or NULL when the column is empty or the value can't convert;
 - `failed`: the value is not empty and can't convert (a type_cast failure at check time, cannot_convert at build).
 
-Nothing here can raise, whatever the text (decision 7). Every cast to numeric, bigint or integer sits inside a CASE
+Nothing here can raise, whatever the text (A7). Every cast to numeric, bigint or integer sits inside a CASE
 whose WHEN has already proved the text is digits of the right shape and size: PostgreSQL evaluates a CASE's branches in
 order, but gives no such promise for the two sides of an AND, so each guard is its own CASE. Impossible dates go through
 make_date_or_null (migration 0001), which returns NULL. NaN and Infinity can't appear: no pattern matches them.

@@ -1,4 +1,4 @@
-"""Every error is problem+json, framework errors included; a 500 never shows a trace (decision 13, A22)."""
+"""Every error is problem+json, framework errors included; a 500 never shows a trace (A22)."""
 
 from __future__ import annotations
 

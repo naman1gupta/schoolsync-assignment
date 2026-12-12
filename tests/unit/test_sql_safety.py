@@ -1,4 +1,4 @@
-"""No SQL is built from strings (E3, CLAUDE.md "Never"): a static guard over app/, scripts/ and migrations/.
+"""No SQL is built from strings (E3; ADR 0001 decision 2): a static guard over app/, scripts/ and migrations/.
 
 Four rules, each with forbidden and allowed examples below:
 

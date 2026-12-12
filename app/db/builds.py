@@ -1,4 +1,5 @@
-"""The SQL of a build, step by step (decision 1: builds are set-based; decision 6: tables named from surrogate ids).
+"""The SQL of a build, step by step (ADR 0001: decision 3, builds are set-based; decision 2, tables named from
+surrogate ids).
 
 app/services/builds.py runs these steps in order, in one transaction, then swaps the result in with swap() in a second,
 short one. Every table name comes from integers (dataset_id, version, the job's seq and attempt) and goes into the SQL

@@ -4,7 +4,7 @@ Revision ID: 0002
 Revises: 0001
 Create Date: 2026-12-12
 
-The checks read a dataset's rows ordered by (source_file COLLATE "C", source_row, id) (decision 4), and so will the
+The checks read a dataset's rows ordered by (source_file COLLATE "C", source_row, id) (A15), and so will the
 builds. The loader's index, raw_records_tenant_dataset_idx, sorts source_file by the database's collation (en_US), so
 it can't give that order. PostgreSQL then scans the whole table and sorts the dataset's rows. Measured on the term 1
 seed (371,415 rows; EXPLAIN ANALYZE, warm cache):

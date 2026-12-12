@@ -15,7 +15,7 @@ it. The query is at the end. Timings come from the service's own logs (`fetch_ms
 | --- | --- | --- |
 | `POST /suggestions` (every check, every row) | 1.6 s: read 0.66, checks 0.96 | **22 to 30 s**: read 11.7 to 18.8, checks 10.4 to 10.9 |
 | API process memory during the check pass | about +65 MB (81 MB to 147 MB) | **about +520 MB** (83 MB to 601 MB) |
-| Build, as the job measures it | 2.2 s (median of 5) | 25 to 29 s: read 7.6, reject 3.8, load 8.7, index 8.4 |
+| Build, as the job measures it | 2.2 s (median of 5, `RUNS=5`) | 25 to 29 s: read 7.6, reject 3.8, load 8.7, index 8.4 |
 | Join check, the dataset with itself on student_id | 46 ms | 0.37 to 0.43 s |
 | `GET /rows`, a page of 1,000 | 10 to 42 ms | 5 to 24 ms |
 

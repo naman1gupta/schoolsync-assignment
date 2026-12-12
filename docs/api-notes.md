@@ -55,7 +55,7 @@ GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&lim
 - **Runs.** The failures are stored when the suggestion is checked (run 1). A successful approval re-checks and
   stores its failures as run 2, beside run 1: runs are append-only. The endpoint serves the latest run and says
   which in `run`; a cursor carries its run, so paging that began before an approval finishes on the run it began
-  on (decision 15, assumptions A1 and A31).
+  on (assumptions A1 and A31).
 - **Shape.** Each `checks` entry has exactly `check`, `column`, `failed`, `stored` and `capped`. Each item has
   exactly `check`, `column`, `source_file`, `source_row` and `value`. `value` is the raw
   value as received (null when missing or JSON null); for `id_not_empty` the ID's raw parts and for `id_unique` the

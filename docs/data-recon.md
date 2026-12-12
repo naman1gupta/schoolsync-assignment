@@ -4,7 +4,7 @@ Run on 2026-12-12 against the local `schoolsync` database (PostgreSQL 16.16). Te
 `raw_records`, nothing else. Term 2 was **not** loaded. I copied `seed/term_2/green_valley.sql.gz` into a session-only
 `TEMP` table instead (query T0), so `raw_records` and the term 1 public tests are untouched.
 
-Conventions in every query: "trimmed" means `btrim(x, E' \t\n\r\f\v')`, the trim set from CLAUDE.md decision 2.
+Conventions in every query: "trimmed" means `btrim(x, E' \t\n\r\f\v')`, the trim set of assumption A7.
 "Row order" means `source_file COLLATE "C", source_row, id`. Every number below was produced by the query named next
 to it (appendix).
 
@@ -73,7 +73,7 @@ month-first, it would be one paper a month. A person can tell `DD/MM` is right; 
 
 **(source_file, source_row) never repeats** in term 1 or term 2 (Q2, Q1). Repeats can only come from the public
 test kit: `kit.add_rows` numbers `test.csv` rows from 1 on every call. That is why `raw_records.id` stays the final
-tie-breaker (decision 4).
+tie-breaker (A15).
 
 **Things that could make the rules ambiguous** (Q3, Q3b, Q4, Q5):
 
@@ -129,7 +129,7 @@ Other notes:
 - **Otherwise the seed is spotless.** No missing keys (until term 2's `House`), no padding, no non-ASCII characters
   or non-string values, and `(source_file, source_row)` never repeats. So the trimming, Unicode and duplicate-row
   rules are exercised only by our own tests and the hidden tests' `zz_` rows. With no unusual whitespace in the
-  data, decision 2's trim set stays as it is.
+  data, A7's trim set stays as it is.
 - **The database sorts with `en_US.UTF-8` by default**, so every ordering by file must say `COLLATE "C"`. After
   term 2, `gv_new_admissions_nov.xlsx` sorts before `gv_students_2026.xlsx`.
 

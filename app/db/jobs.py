@@ -1,4 +1,4 @@
-"""Build jobs (the jobs table): created by the API, claimed and run by the worker (decision 9).
+"""Build jobs (the jobs table): created by the API, claimed and run by the worker (ADR 0001 decision 5, A38).
 
 A job moves queued -> running -> succeeded or failed. Each claim adds one to `attempts`, and that number is the claim's
 fencing token: every later write by the worker that holds the claim (heartbeat, failure, the swap's success) names it,

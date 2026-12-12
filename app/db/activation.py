@@ -1,5 +1,5 @@
-"""The bonus's SQL (decision 12): the active pointer, the activation stack, the view for SQL consumers, and the A2
-comparisons between two builds.
+"""The bonus's SQL (ADR 0001 decision 7): the active pointer, the activation stack, the view for SQL consumers, and
+the A2 comparisons between two builds.
 
 - active_versions holds the version readers see by default; activation_log is a stack (activate pushes, rollback pops
   by setting rolled_back_at). Both change together, under the dataset lock, in app/services/activation.py.

@@ -20,7 +20,7 @@ STREAM_BATCH: Final = 5_000
 """Rows per round trip of the server-side cursor. Measured on GV attendance (250k rows): 100 rows per fetch takes 2.5x
 as long as 5,000; above 5,000 nothing improves. 5,000 rows of a few short values is well under a megabyte."""
 
-# The ORDER BY the checks need (decision 4). migrations/versions/0002 indexes exactly this, so there is no sort.
+# The ORDER BY the checks need (A15). migrations/versions/0002 indexes exactly this, so there is no sort.
 _STREAM = sql.SQL(
     """
     SELECT id, source_file, source_row{values}
@@ -29,7 +29,7 @@ _STREAM = sql.SQL(
      ORDER BY source_file COLLATE "C", source_row, id
     """
 )
-# Per source column: is the key present (`?`), and its text (`->>`, NULL for a JSON null) (decision 5). Only these
+# Per source column: is the key present (`?`), and its text (`->>`, NULL for a JSON null) (A20). Only these
 # keys leave the database, never the whole row_data document.
 _KEY = sql.SQL(", row_data ? %s, row_data ->> %s")
 
