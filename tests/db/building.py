@@ -18,6 +18,7 @@ from app.db.jobs import Claim
 from app.services import builds, rows, suggestions
 
 GV = "green_valley"
+SR = "sunrise"
 
 RawRow = dict[str, Any] | tuple[str, int, dict[str, Any]]
 

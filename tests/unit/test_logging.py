@@ -6,7 +6,7 @@ import json
 import logging
 import sys
 
-from app.logging import JsonFormatter, configure_logging, job_id_var, request_id_var, tenant_var
+from app.logging import JsonFormatter, configure_logging, job_context, job_id_var, request_id_var, tenant_var
 
 
 def record(message: str, **extra: object) -> logging.LogRecord:
@@ -29,6 +29,23 @@ def test_one_json_object_with_the_ids_from_context() -> None:
     assert (entry["request_id"], entry["tenant"], entry["job_id"]) == ("req-1", "sunrise", "job-9")
     assert entry["rows_loaded"] == 3
     assert entry["level"] == "info"
+
+
+def test_a_job_context_names_the_job_and_its_tenant_and_then_lets_go() -> None:
+    with job_context("job-7", "green_valley"):
+        entry = json.loads(JsonFormatter().format(record("build claimed")))
+
+    assert (entry["job_id"], entry["tenant"]) == ("job-7", "green_valley")
+    assert (job_id_var.get(), tenant_var.get()) == (None, None)
+
+
+def test_extra_fields_never_replace_the_ids_or_the_message() -> None:
+    with job_context("job-7", "green_valley"):
+        fields = {"tenant": "sunrise", "job_id": "forged", "message": "forged", "version": 2}
+        entry = json.loads(JsonFormatter().format(record("build queued", fields=fields)))
+
+    assert (entry["tenant"], entry["job_id"], entry["message"]) == ("green_valley", "job-7", "build queued")
+    assert entry["version"] == 2
 
 
 def test_a_traceback_stays_on_the_same_line() -> None:

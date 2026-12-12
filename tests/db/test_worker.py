@@ -19,7 +19,7 @@ from app.db import builds as build_sql
 from app.db import jobs
 from app.logging import JsonFormatter
 from app.worker import Worker
-from tests.db.building import Service, column
+from tests.db.building import SR, Service, column
 
 ROLL = column("Roll", "student_id", pid=True)
 
@@ -277,3 +277,20 @@ def test_a_failed_build_logs_its_traceback_with_the_job_id_and_shows_one_sentenc
     assert failure[0]["job_id"] == job_id
     assert "RuntimeError: internal detail" in failure[0]["exception"]
     assert all(line.get("job_id") == job_id for line in json_logs() if line["message"].startswith("build "))
+
+
+def test_every_line_of_a_job_names_the_job_and_its_tenant(
+    fast: Service, started: Callable[..., Worker], json_logs: Callable[[], list[dict[str, Any]]]
+) -> None:
+    """The worker's thread has no request to take a tenant from: the job gives it one, for every line it writes."""
+    fast.add_rows("students", [{"Roll": "1"}], tenant=SR)
+    version = fast.save_version("students", [ROLL], tenant=SR)
+    job_id = fast.queue("students", version, tenant=SR)
+    started(fast)
+    wait_for(lambda: job_row(fast, job_id)[0] == "succeeded", "the build to succeed")
+
+    lines = json_logs()
+    of_the_job = [line for line in lines if line["job_id"] == job_id]
+    assert {line["message"] for line in of_the_job} >= {"build queued", "build claimed"}
+    assert {line["tenant"] for line in of_the_job} == {SR}
+    assert [line for line in lines if line["logger"] == "schoolsync.builds" and line["job_id"] is None] == []

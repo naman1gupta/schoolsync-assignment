@@ -11,7 +11,7 @@
 - stop() is graceful: no new claims; a build in progress gets `grace_s` to finish; after that its statement is
   cancelled and its job goes back to the queue (the attempt still counts) for the next worker to run from the start.
 
-Logs of a job carry its job_id (app.logging.job_id_var); a traceback goes only to the log.
+Logs of a job carry its job_id and tenant (app.logging.job_context); a traceback goes only to the log.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from psycopg import errors
 from app.config import Settings
 from app.db import builds, jobs
 from app.db.jobs import Claim
-from app.logging import job_id_var
+from app.logging import job_context
 from app.services.builds import run_build
 
 logger = logging.getLogger("schoolsync.worker")
@@ -124,25 +124,23 @@ class Worker:
             conn, stale_after_s=settings.job_stale_after_s, max_attempts=settings.job_max_attempts
         )
         for gone in exhausted:
-            logger.warning(
-                "build given up after %s attempts", gone.attempt, extra={"fields": {"job_id": str(gone.job_id)}}
-            )
+            with job_context(gone.job_id, gone.tenant_id):
+                logger.warning("build given up after %s attempts", gone.attempt)
         if exhausted:
             self.sweep(conn)
         claim = jobs.claim(conn, stale_after_s=settings.job_stale_after_s, max_attempts=settings.job_max_attempts)
         if claim is None:
             return False
-        token = job_id_var.set(str(claim.job_id))
         ident = threading.get_ident()
         with self._lock:
             self._running[ident] = (claim, conn)
         try:
-            logger.info("build claimed", extra={"fields": {"attempt": claim.attempt, "version": claim.version}})
-            self._run(conn, claim, settings, self._stopping)
+            with job_context(claim.job_id, claim.tenant_id):
+                logger.info("build claimed", extra={"fields": {"attempt": claim.attempt, "version": claim.version}})
+                self._run(conn, claim, settings, self._stopping)
         finally:
             with self._lock:
                 self._running.pop(ident, None)
-            job_id_var.reset(token)
         self.sweep(conn)
         return True
 

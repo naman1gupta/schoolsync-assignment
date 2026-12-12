@@ -44,6 +44,7 @@ from app.config import Settings
 from app.db import builds, datasets, jobs, versions
 from app.db.jobs import Claim
 from app.domain.design import is_dataset_name, json_integer
+from app.logging import job_context
 
 logger = logging.getLogger("schoolsync.builds")
 
@@ -105,7 +106,8 @@ def start(pool: ConnectionPool, tenant: str, dataset: str, body: bytes) -> Build
         if dataset_id is None or versions.get(conn, tenant, dataset_id, version) is None:
             raise _unknown_version(dataset, version, tenant)
         job_id = jobs.create(conn, tenant, dataset_id, version)
-    logger.info("build queued", extra={"fields": {"job_id": str(job_id), "dataset": dataset, "version": version}})
+    with job_context(job_id, tenant):  # the request's line that links it to its job
+        logger.info("build queued", extra={"fields": {"dataset": dataset, "version": version}})
     return BuildStarted(job_id=str(job_id))
 
 
@@ -193,7 +195,13 @@ def run_build(
     conn: psycopg.Connection, claim: Claim, settings: Settings, stopping: threading.Event | None = None
 ) -> None:
     """Run one claimed job to its end: succeeded (swapped in), failed (with its error), abandoned (claim lost), or
-    re-queued (the worker is stopping and cancelled it). `conn` is the worker's own connection, in autocommit mode."""
+    re-queued (the worker is stopping and cancelled it). `conn` is the worker's own connection, in autocommit mode.
+    Every line it logs names the job and its tenant."""
+    with job_context(claim.job_id, claim.tenant_id):
+        _run_build(conn, claim, settings, stopping)
+
+
+def _run_build(conn: psycopg.Connection, claim: Claim, settings: Settings, stopping: threading.Event | None) -> None:
     timings: dict[str, float] = {}
     staging = builds.staging_tables(claim.dataset_id, claim.version, claim.seq, claim.attempt)
     started = time.perf_counter()

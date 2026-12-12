@@ -1,8 +1,9 @@
 """JSON logs, one object per line, each carrying the request_id, tenant and job_id of the work in progress.
 
 The three ids live in context variables: the request middleware sets request_id, the tenancy middleware sets
-tenant, and the build worker sets job_id. Every log line picks them up, so a line written deep inside a service
-still says which request or job it belongs to.
+tenant, and `job_context` sets job_id and tenant for the lines a job writes (a worker thread has no request to take a
+tenant from). Every log line picks them up, so a line written deep inside a service still says which request or job,
+and which school group, it belongs to. Extra fields can't replace these members.
 """
 
 from __future__ import annotations
@@ -10,7 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -38,10 +40,23 @@ class JsonFormatter(logging.Formatter):
         }
         fields = getattr(record, "fields", None)
         if isinstance(fields, Mapping):
-            entry.update(fields)
+            for name, value in fields.items():
+                entry.setdefault(name, value)
         if record.exc_info:
             entry["exception"] = self.formatException(record.exc_info)
         return json.dumps(entry, default=str, ensure_ascii=False)
+
+
+@contextmanager
+def job_context(job_id: object, tenant: str) -> Iterator[None]:
+    """Every line written inside names this job and its school group."""
+    job_token = job_id_var.set(str(job_id))
+    tenant_token = tenant_var.set(tenant)
+    try:
+        yield
+    finally:
+        tenant_var.reset(tenant_token)
+        job_id_var.reset(job_token)
 
 
 def configure_logging(level: str = "INFO") -> None:
