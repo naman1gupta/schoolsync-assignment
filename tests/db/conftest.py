@@ -7,7 +7,10 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
+from app.config import Settings
+from app.db.pool import open_pool
 from scripts import testdb
+from tests.db.building import Service
 
 
 @pytest.fixture(scope="session")
@@ -43,3 +46,14 @@ def shared_migrated_db(db_url: str) -> str:
 def conn(migrated_db: str) -> Iterator[psycopg.Connection]:
     with psycopg.connect(migrated_db, autocommit=True) as connection:
         yield connection
+
+
+@pytest.fixture
+def service(migrated_db: str) -> Iterator[Service]:
+    """The services on a fresh database, with jobs run by the test itself (tests/db/building.py)."""
+    settings = Settings(_env_file=None, database_url=migrated_db, swap_lock_timeout_ms=100, swap_retries=50)
+    helper = Service(migrated_db, open_pool(settings), settings)
+    try:
+        yield helper
+    finally:
+        helper.close()
