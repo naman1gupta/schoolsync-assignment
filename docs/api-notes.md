@@ -269,3 +269,15 @@ proxies' 30 s timeout, and a few such requests at once would exhaust the API's m
 **Proposal.** Keep 201 for small datasets, and let the service answer 202 with a `job_id` above a size it states
 (for example 500,000 raw rows): the job runs the checks on the worker and ends with the `SuggestionResult` that a 201
 gives today. Clients already poll jobs for builds, so this adds no new mechanism.
+
+## 18. Approve against the version the person saw (proposal)
+
+**Today.** Approve compares the design with the dataset's latest version at approval time, as the contract says.
+If another version is saved between the check and the approval, the change the person approves differs from the one
+the suggestion showed them. The service records the change it actually saved in the version's `changes`, but it
+doesn't stop.
+
+**Proposal.** Accept an optional `expected_version` on approve: the latest version the person reviewed against (or
+null for "no version yet"). If the dataset's latest version is no longer that one, answer 409
+`suggestion_changed`, naming both versions, and save nothing; the client checks the suggestion again. Left out, the
+behaviour stays as it is today.

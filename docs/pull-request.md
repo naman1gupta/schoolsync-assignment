@@ -137,6 +137,17 @@ From [`docs/data-recon.md`](data-recon.md) section 5. The service flags each and
   codes. Both protect readers, but a strict reading of `openapi.yaml` might not expect them.
 - **Strict casting** (A7): `5.` and `1e3` are not decimals here, although PostgreSQL accepts them.
 
+## Known limitations
+
+- **Approval compares with the latest version at approval time** (the contract's rule): if a version lands between the
+  check and the approval, the person approves changes they didn't see. The version's `changes` records them;
+  api-notes section 18 proposes `expected_version` on approve.
+- **One FIFO job queue, with no fairness between school groups**: one group's builds can delay another's
+  ([`docs/scaling.md`](scaling.md) section 4 has the fix).
+- **A cursor pins the version, not the build**: a rebuild of that version between pages can add rows to the rest of
+  the scan, and a re-seed renumbers raw ids, so a cursor from before it may skip or repeat rows of one source row.
+- **`design_hash` is stored on every version but not used**: `diff()` decides whether a design is identical.
+
 ## How I worked
 
 I used Claude Code as an AI pair programmer throughout, as the commits show; I reviewed every change and can explain
