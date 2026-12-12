@@ -52,7 +52,7 @@ seed:  ## load raw rows into DATABASE_URL (term 1; SEED_TERM=2 loads term 2)
 run:  ## start the API on HOST:PORT (default 127.0.0.1:8000); refuses a database that is not migrated
 	$(PY) -m app
 
-test:  ## our unit, db and api tests on TEST_DATABASE_URL, then tests/public (PYTEST_ARGS goes to both)
+test:  ## our unit, golden, db and api tests on TEST_DATABASE_URL, then tests/public (PYTEST_ARGS goes to both)
 	$(PY) -m pytest $(PYTEST_ARGS)
 	$(PY) -m scripts.run_public_tests $(PYTEST_ARGS)
 
