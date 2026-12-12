@@ -55,3 +55,8 @@ extra_checks = true
 testpaths = ["tests/unit", "tests/db", "tests/api"]
 pythonpath = ["."]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
+filterwarnings = [
+    # Starlette 1.10's TestClient asks for httpx2, a fork of httpx maintained by Pydantic. httpx's own maintainers
+    # haven't named it a successor and still release httpx, so we stay on httpx and silence only this one warning.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+]
