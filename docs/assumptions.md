@@ -29,19 +29,28 @@ tracks which tests exist.
 
 ### A2. Activation keeps both the column sums and every student's totals
 - **Decision.** Activation is refused (409) if any of these hold:
-  1. A row loaded by the active version is rejected by the new one.
-  2. Over rows loaded by both (matched on `source_file`, `source_row`), the sum of an integer or decimal column
-     present in both with the same meaning differs. This is the `openapi.yaml` rule.
-  3. Both versions have a `student_id` column, and over those same rows any student's total of such a column
-     changes. Each version groups by its own `student_id`, compared as text.
-
-  The 409 names the column and up to 10 students, with old and new totals.
+  1. A row loaded by the active version is rejected by the new one (`activation_loses_rows`).
+  2. Over rows loaded by both, the sum of a meaning that is an integer or decimal column in both versions differs.
+     This is the `openapi.yaml` rule (`activation_changes_totals`).
+  3. Both versions have a `student_id` column, and over those same rows any student's total of such a meaning
+     changes. Each version groups by its own `student_id`, compared as text (`activation_changes_totals`).
+- **Row identity.** Rows are matched on (`source_file`, `source_row`, n), where n numbers the raw rows that share a
+  (`source_file`, `source_row`) by raw id, within each build, over its loaded and rejected rows together. Raw ids
+  change on a re-seed, so they can't be the key; (`source_file`, `source_row`) is not unique in `raw_records`, and
+  joining on it alone would pair each of two rows with both of the other's, doubling sums. Numbering loaded and
+  rejected rows together gives a raw row the same n in every version.
+- **What is compared.** A meaning numeric in one version and text or date in the other has no sum in both, so it is
+  not compared. Columns are compared by meaning, whatever their source column, and reported in the meanings' fixed
+  order. Sums are PostgreSQL `numeric`, exact, and reported as decimal strings.
+- **Evidence.** The 409 carries up to 10 rejected values, or every changed column's two sums with up to 10 students'
+  old and new totals (`docs/api-notes.md` section 6). The detail names the first changed column, then the others.
 - **Why.** `openapi.yaml` gives rules 1 and 2. The brief asks that every student's total stay the same, which
   rule 2 misses when changes cancel out (one student +5, another −5). Rule 3 uses only rows loaded by both, so
   integer → decimal can still activate when the new version also loads rows the old one rejected (the half marks).
 - **Pinned by.** `tests/db/test_activation.py::test_refused_when_a_loaded_row_would_be_rejected`,
   `::test_refused_when_a_numeric_total_changes`, `::test_refused_when_student_totals_change_but_the_sum_does_not`,
-  `::test_integer_to_decimal_keeps_totals_and_activates`.
+  `::test_integer_to_decimal_keeps_totals_and_activates`, `::test_a_repeated_file_and_row_loses_one_row_not_two`,
+  `::test_a_repeated_file_and_row_neither_multiplies_rows_nor_doubles_sums`; `tests/unit/test_activation.py`.
 
 ### A3. `id_unique` compares trimmed text; the build's `duplicate_id` compares typed values
 - **Decision.** Both work as the spec says, and the gap stays visible. The check treats `007` and `7` as different
@@ -225,10 +234,21 @@ tracks which tests exist.
   - The request blocks and answers 200 or 409.
   - It reuses a completed build of that version only if the build's saved raw fingerprint still matches: the count
     and the maximum id of the dataset's raw rows. Otherwise it queues a rebuild and waits for it.
-  - After `ACTIVATION_TIMEOUT_S` (default 300), it answers a 503 problem asking the client to retry. The build keeps
-    running, and a retry switches once it is done.
-  - The switch happens only inside a request, under the per-dataset advisory lock, re-checking A2 against whatever
-    is active at that moment.
+  - After `ACTIVATION_TIMEOUT_S` (default 300), it answers a 503 `activation_timeout` problem with
+    `Retry-After: 5`. The build keeps running; a retry waits for the same queued or running job rather than queueing
+    another, and switches once it is done. A build that fails is a 409 `build_failed` naming the job.
+  - With nothing active there is nothing to compare with: the first activation only builds and switches
+    (`docs/api-notes.md` section 15 proposes comparing against the highest built version, which readers see).
+  - The build and the A2 comparison run outside the per-dataset advisory lock: on 250,000 rows they take seconds,
+    and holding the lock would stall the dataset's build swaps and rollbacks. The switch is one short transaction
+    under the lock that confirms nothing changed: the active version and both builds it compared (by job id) are
+    the same. If any changed, it compares again, against whatever is active now. Then it moves the pointer, pushes
+    the stack and recreates `clean.d{id}_current` (A42).
+  - The raw fingerprint is checked before the comparison, not again under the lock: raw rows that arrive during an
+    activation count as arriving after it, as they would a moment later (the next activation rebuilds).
+  - Taking the lock waits at most `SWAP_LOCK_TIMEOUT_MS` per try, with backoff; still busy at the deadline, the
+    request answers the same 503.
+  - The switch happens only inside a request. Nothing switches behind a client's back.
   - Raw rows deleted since the active build don't block activation: they are absent, not rejected.
   - An in-place `UPDATE` of `row_data` changes neither count nor maximum id, so it is not detected. The loader never
     does this.
@@ -236,19 +256,27 @@ tracks which tests exist.
   going live. The timeout bounds the request. Switching only inside a request means nothing ever switches behind a
   client's back. `docs/api-notes.md` proposes 202 with a job instead.
 - **Pinned by.** `tests/db/test_activation.py::test_a_stale_build_is_rebuilt_before_activating`,
-  `::test_timeout_answers_503_and_a_retry_switches`,
-  `tests/api/test_activation.py::test_activating_the_active_version_is_a_no_op`.
+  `::test_timeout_answers_503_and_a_retry_switches`, `::test_an_unbuilt_version_is_built_then_activated`,
+  `::test_a_failed_build_is_409_naming_the_job`, `::test_the_first_activation_compares_nothing`,
+  `::test_an_activation_between_the_check_and_the_switch_is_checked_against`,
+  `::test_concurrent_activations_serialize_into_one_consistent_stack`;
+  `tests/api/test_activation.py::test_activating_the_active_version_is_a_no_op`,
+  `::test_readers_never_fail_or_mix_versions_while_versions_switch`.
 
 ### A19. Activations form a stack
 - **Decision.**
   - Activate pushes; rollback pops. After v1 → v2 → v3, rolling back v3 gives v2, and rolling back v2 gives v1.
   - Rolling back when nothing is below is a 409.
   - Only the active version can be rolled back. Rolling back any other version is a 409.
-  - Rollback runs no totals check: it returns to a version that was accepted before.
+  - Rollback runs no totals check: it returns to a version that was accepted before. It runs under the same lock
+    and recreates `clean.d{id}_current` over the version below.
+  - The error order on both routes: 401, the tenancy 404, a 422 for a version that is not an integer (as in
+    `GET .../versions/{version}`), a 404 for an unknown dataset or version, then 409, then 503.
 - **Why.** This matches the summary of `openapi.yaml` ("back from this active version to the one active before
   it"), and each step can be undone in order.
 - **Pinned by.** `tests/api/test_activation.py::test_rollback_walks_back_down_the_stack`,
-  `::test_rollback_with_nothing_below_is_409`, `::test_rollback_of_a_version_that_is_not_active_is_409`.
+  `::test_rollback_with_nothing_below_is_409`, `::test_rollback_of_a_version_that_is_not_active_is_409`,
+  `::test_the_order_is_401_then_404_then_422_then_404_then_409`.
 
 ### A20. Unusual raw values and request bodies
 - **Decision.**
@@ -643,3 +671,20 @@ tracks which tests exist.
   `::test_an_unmatched_repeated_right_value_does_not_double_count`, `::test_explicit_versions_pin_each_side`,
   `::test_a_self_join_works`, `::test_a_version_written_with_a_point_or_null_is_read_as_given`,
   `::test_one_log_line_carries_the_counts_and_up_to_ten_examples`, `::test_the_order_is_shape_then_404_then_422_then_409`.
+
+### A42. `clean.d{id}_current` follows the active version
+- **Decision.**
+  - The view shows the active version's live table: `source_file`, `source_row` and the meaning columns, not
+    `raw_id`.
+  - Activate and rollback drop and create it in the transaction that moves the pointer. A rebuild of the active
+    version drops it before the table swap and creates it after, in the same transaction, under the dataset lock
+    the switch also takes. Nothing uses `DROP ... CASCADE` or `CREATE OR REPLACE VIEW` (which can't drop columns).
+  - The view is the only object built on a clean table, so a rebuild of a version that is not active never meets
+    one.
+- **Why.** Decision 12 asks for the view, for SQL consumers. Without the drop in the swap, `DROP TABLE` of the old
+  build fails while the view reads it; with `CASCADE` the view would vanish silently. A prepared `SELECT *` must be
+  prepared again when the columns change (`docs/api-notes.md` section 16).
+- **Pinned by.** `tests/db/test_activation.py::test_the_view_follows_activate_rollback_and_a_rebuild_of_the_active_version`,
+  `::test_nothing_else_depends_on_a_clean_table`,
+  `::test_a_prepared_select_star_must_be_prepared_again_after_the_views_columns_change`;
+  `tests/api/test_activation.py::test_readers_never_fail_or_mix_versions_while_versions_switch` (two SQL readers).

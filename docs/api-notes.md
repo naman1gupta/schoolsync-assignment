@@ -7,10 +7,12 @@ so each item says what the service does today and what we propose instead.
 
 ## 1. Activate should answer 202 with a job (proposal)
 
-**Today.** `POST .../versions/{version}/activate` can only answer 200 or 409, so the request has to block while the
-version builds. The service waits up to `ACTIVATION_TIMEOUT_S` (default 300). After that it answers a 503 problem
-asking the client to retry. The build keeps running in the background, and a retry switches once it's done
-(assumption A18).
+**Today.** `POST .../versions/{version}/activate` can only answer 200 or 409, so the request is synchronous: it
+blocks while the version builds (only when it has no build matching the raw rows), compares it with the active version,
+and switches. The service waits up to `ACTIVATION_TIMEOUT_S` (default 300). After that it answers a 503
+`activation_timeout` problem with `Retry-After: 5`. The build keeps running in the background; a retry waits for the
+same job instead of queueing another, and switches once it is done (assumption A18). On the seed, the slowest case
+(GV attendance, 250,000 rows) builds in about 2 seconds, so the 503 is a safety net, not the normal path.
 
 **Proposal.** Answer 202 with a `job_id`, as builds do, and report the outcome on the job: `succeeded` with the new
 `active_version`, or `refused` with the reasons a 409 gives today. Long builds then no longer hold an HTTP request
@@ -76,6 +78,15 @@ pair by pair. An empty part never matches.
 Every problem body carries `request_id`. Validation 422s carry `errors`, a list of `{path, message}` such as
 `{"path": "body.columns.0.type", "message": "..."}`. RFC 9457 allows extension members, and clients that only read
 `type`, `title`, `status` and `detail` are unaffected (assumption A22).
+
+An activation refusal carries its evidence, so a person can see why without querying (assumption A2):
+- `activation_loses_rows`: `active_version`, `rows_lost` (how many rows), and `rows`, up to 10 rejected values
+  `{source_file, source_row, column, reason}` in row order.
+- `activation_changes_totals`: `active_version`, `rows_compared`, and `totals`, one item per changed column
+  `{column, active_sum, new_sum, students_changed, students}`. Sums are exact decimal strings; `students` lists up to
+  10 `{student_id, active_total, new_total}`.
+- `build_failed`: `job_id` and the job's one-sentence `error`. `activation_timeout`: `job_id`.
+  `not_active`: `active_version` (null when none is).
 
 ## 7. `GET /healthz` (served, additive)
 
@@ -193,3 +204,30 @@ table matches the registry, that every problem raised in `app/` uses a registere
 `http_error` is a safety net: nothing in the service raises another framework `HTTPException`, but if FastAPI or
 Starlette ever does, the client gets a problem with the framework's status under this one code (never a code made up
 from the status phrase), and the framework's own detail is not echoed.
+
+## 15. The first activation compares nothing (proposal)
+
+**Today.** The contract compares the new version with "the currently active version". Before the first activation
+there is none, so the first activation only builds and switches. But readers did see something before it: `/rows` and
+`/joins/check` read the highest built version while nothing is active. So the first activation can move readers
+from version 2 to version 1 and drop rows they could read a moment ago, with no check
+(`tests/db/test_activation.py::test_the_first_activation_compares_nothing`).
+
+**Proposal.** When nothing is active, compare against what readers currently see, the highest built version, with
+the same three rules. The switch would then never silently change what readers get, the first one included. The
+service doesn't do it today because the contract names the active version as the baseline.
+
+## 16. `clean.d{id}_current`: the active version for SQL consumers (served, additive)
+
+For each dataset with an active version, the view `clean.d{dataset_id}_current` shows that version's rows:
+`source_file`, `source_row`, then one column per design column, named by its meaning (the same fields as `/rows`).
+It is not part of the HTTP contract; it is for SQL consumers such as reports and BI tools, which would otherwise
+have to follow the pointer themselves.
+
+- Activate and rollback drop and recreate the view in the same transaction that moves the pointer, so a query sees
+  the old version or the new one, never neither and never a mix. A rebuild of the active version recreates it in
+  the transaction that swaps the tables in. Nothing uses `DROP ... CASCADE`.
+- Its columns change when the active version's design does. A query prepared with `SELECT *` then fails with
+  "cached plan must not change result type" (PostgreSQL won't change a prepared statement's columns); name the
+  columns, or prepare again (`tests/db/test_activation.py::test_a_prepared_select_star_must_be_prepared_again_after_the_views_columns_change`).
+- `raw_id` is not in the view: it changes on a re-seed, and the API never shows it.
