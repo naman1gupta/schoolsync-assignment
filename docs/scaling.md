@@ -75,6 +75,23 @@ What we'd do, in order:
 - **Partition `raw_records` by tenant and dataset.** A build reads one dataset's rows. With many datasets, a
   partition per dataset keeps that read from touching anyone else's pages.
 
+## Join checks count values, never join rows
+
+A join check groups each side by the column's value and joins only the two aggregates (A41), in one statement. Its
+cost is one scan and one aggregate per side: linear in the two tables' rows, whatever the join's shape. Measured on
+the dev database (median of 5):
+- GV attendance (249,875 rows) to students (2,001): 31 ms.
+- GV attendance to itself: 46 ms. Joining the rows instead would produce 31,218,887 rows (2,000 students, about 125
+  rows each, squared), and a many-to-many join of a 10x table would produce 100x that.
+- GV exam_marks (20,000) to students: 16 ms.
+
+At 10x the rows the check stays a pair of scans, so about 0.3 to 0.5 s (extrapolated from these numbers, not
+measured). What we'd add, if checks became frequent:
+- **An index on each join column** (`CREATE INDEX ... ON clean.d{id}_v{n} (student_id)`, made by the build for
+  columns that are often joined), so the aggregates become index-only scans.
+- **Cache the per-value counts per built version.** A clean table never changes after its swap, so the aggregate
+  of a (version, column) can be kept until the next build of that version replaces it.
+
 ## Clean tables: one pair per built version, kept forever
 
 Every built version keeps its clean table and its `_rej` table, so they can coexist and be activated or rolled back
