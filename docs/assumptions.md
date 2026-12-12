@@ -12,9 +12,18 @@ tracks which tests exist.
   An additive endpoint, `GET /v1/tenants/{tenant}/suggestions/{id}/failures`, pages through them. It filters on
   `check` and `column` and uses keyset paging like `/rejected`. Builds still record every rejected value for
   `/rejected`.
+
+  A stored value is what a person needs to find the row. For a column check it is the raw value as received
+  (untrimmed; null when the key is missing or holds JSON null). For `id_not_empty` it is the ID's raw parts as a JSON
+  array, and for `id_unique` the trimmed ID as a JSON array. `column_exists` and `id_present` fail for the dataset,
+  not for a row, so they store nothing. `run_checks` hands each failure to a sink as soon as it finds it, so the
+  checks never hold the failures in memory.
 - **Why.** Brief rule 1 says to record every value that failed, either way. A `needs_review` suggestion may never be
   built, so recording only at build time would lose those values.
-- **Pinned by.** `tests/db/test_check_failures.py::test_every_failing_value_is_stored_with_the_suggestion`,
+- **Pinned by.** `tests/unit/test_checks.py::test_every_failing_value_goes_to_the_sink_as_received`,
+  `::test_id_not_empty_fails_a_row_with_one_empty_part_and_records_its_parts`,
+  `::test_column_exists_fails_when_no_row_has_the_key_and_records_no_row`,
+  `tests/db/test_check_failures.py::test_every_failing_value_is_stored_with_the_suggestion`,
   `tests/api/test_failures.py::test_failures_page_through_every_value_in_order`.
 
 ### A2. Activation keeps both the column sums and every student's totals
@@ -45,21 +54,23 @@ tracks which tests exist.
 - **Decision.** `checked` is the number of non-empty values. `failed` counts trimmed values matching
   `^[+-]?0[0-9]`, whether or not they convert.
 - **Why.** Every other column check counts non-empty values. `0` and `0.5` are fine; `007` and `-01` are not.
-- **Pinned by.** `tests/unit/test_checks.py::test_leading_zeros_flags_000123_and_07_5_not_0_or_0_5`.
+- **Pinned by.** `tests/unit/test_checks.py::test_leading_zeros_counts_non_empty_values`,
+  `::test_leading_zeros_flags_a_zero_followed_by_a_digit`.
 
 ### A5. `sample_rows` lists failures even when the check passes
 - **Decision.** It always lists up to 10 of the rows counted in `failed`, lowest first in (`source_file`,
   `source_row`, raw id) order, passed or not.
 - **Why.** The 125 bad GV dates pass the 0.1% rule, but a person still needs to find them (brief rule 6, "which
   rows").
-- **Pinned by.** `tests/unit/test_checks.py::test_sample_rows_are_the_ten_lowest_failing_rows`,
-  `::test_a_passing_check_still_lists_its_failures`.
+- **Pinned by.** `tests/unit/test_checks.py::test_sample_rows_are_the_ten_lowest_failing_rows_in_c_order`,
+  `::test_a_passing_check_still_lists_its_failures`,
+  `tests/golden/test_seed_numbers.py::test_gv_attendance_has_125_bad_dates_in_250000_and_passes`.
 
 ### A6. A day equal to the month counts as ambiguous
 - **Decision.** `05/05/2026` is valid both ways round, so `date_ambiguous` counts it as failed.
 - **Why.** That is the literal rule ("also a valid date with day and month swapped"), and the value says nothing
   about the order. The check still fails only when every checked value is ambiguous.
-- **Pinned by.** `tests/unit/test_checks.py::test_day_equal_to_month_counts_as_ambiguous`.
+- **Pinned by.** `tests/unit/test_checks.py::test_a_day_equal_to_the_month_counts_as_ambiguous`.
 
 ### A7. Casting edge cases
 - **Decision.** Every value is trimmed of exactly space, `\t`, `\n`, `\r`, `\f` and `\v` first. Digits are ASCII
@@ -74,9 +85,14 @@ tracks which tests exist.
   - **date:** the format must match exactly: a 2-digit day and month and a 4-digit year, so `5/7/2026` fails
     `DD/MM/YYYY`. `Mon` is the English `Jan` to `Dec` in any case: `05-JUL-2026` is valid, `05-July-2026` is not.
     The value must be a real calendar date (no `31/02`, no `29/02` outside leap years, no year `0000`).
+  - Letters match in ASCII case only. A rule spells each word in both cases (`[Yy][Ee][Ss]`) instead of folding
+    case, because Python and PostgreSQL fold some other letters differently: Python's case-insensitive match
+    reads `yeſ` (long s) as `yes`.
 - **Why.** `openapi.yaml` gives examples, not a grammar, so these are the strict readings. One rule table drives both
   the Python regexes and the SQL expressions, so the two can't drift apart.
-- **Pinned by.** `tests/unit/test_casting.py` (an accept/reject table per type),
+- **Pinned by.** `tests/unit/test_casting.py` (an accept/reject table per type, `::test_case_folding_is_ascii_only`,
+  `::test_each_pattern_uses_only_syntax_python_and_postgres_read_alike`, Hypothesis round trips),
+  `tests/unit/test_domain_matches_contract.py` (formats and boolean words read from `openapi.yaml`),
   `tests/db/test_sqlcast.py::test_python_and_sql_casting_agree` (Hypothesis).
 
 ### A8. A rename must leave every other field unchanged
@@ -85,13 +101,14 @@ tracks which tests exist.
   not a removal, so renaming a required column needs no person. Renaming an ID column keeps the ID unchanged.
 - **Why.** `openapi.yaml` puts "any other change to a column's fields" under `other`. A rename that also changes a
   field is two changes.
-- **Pinned by.** `tests/unit/test_versioning.py::test_change_type` (cases `rename_with_a_changed_field_is_other`,
-  `rename_of_a_required_column_needs_no_person`).
+- **Pinned by.** `tests/unit/test_versioning.py::test_change_type` (cases `a rename that also changes a field`,
+  `a required column renamed`, `an ID column renamed`), `::test_a_renamed_id_column_keeps_the_id`.
 
 ### A9. What makes two designs the same, and how a version is shown
 - **Decision.**
   - The design hash ignores column order and `confidence`.
-  - It fills defaults: `can_be_empty` false, `part_of_id` false, `empty_values` [].
+  - It fills the one default the contract gives: `empty_values` []. (`can_be_empty` and `part_of_id` are required
+    fields, so a body without them is a 422.)
   - It compares `empty_values` as a set (sorted, duplicates dropped).
   - It keeps `format` only on date columns.
   - The version detail returns columns in the order of the suggestion that created the version, without
@@ -99,6 +116,8 @@ tracks which tests exist.
 - **Why.** `confidence` is the model's guess, not part of the design. Two suggestions that differ only in order,
   defaults or confidence are the same design (brief rule 8).
 - **Pinned by.** `tests/unit/test_versioning.py::test_hash_ignores_confidence_column_order_and_defaults`,
+  `::test_the_hash_ignores_column_order_and_confidence` (Hypothesis),
+  `::test_a_format_on_a_column_that_is_not_a_date_means_nothing`,
   `tests/api/test_versions.py::test_detail_lists_columns_in_suggestion_order_with_empty_values`.
 
 ### A10. "Identical" means identical to the latest version
@@ -161,15 +180,24 @@ tracks which tests exist.
   - A dataset with no raw rows and no saved versions, or an unknown version, is a 404.
   - A version with no finished build is a 409 `not_built`.
   - A cursor used with a different `version` parameter is a 422 `invalid_cursor`.
-- **Why.** A 404 means "nothing here". A 409 means "it exists, but do something first".
-- **Pinned by.** `tests/api/test_versions.py::test_unknown_dataset_is_404`,
+  - So is any other cursor the service did not write: over 4,096 characters, not base64url JSON, the other
+    endpoint's cursor (each names its kind, `rows` or `rejected`), a number outside its column's range, or a valid
+    cursor spelled another way (other spacing, key order or base64 padding bits).
+- **Why.** A 404 means "nothing here". A 409 means "it exists, but do something first". A cursor is not signed: an
+  edited one can only point at another place in data the caller may read anyway, because every query is scoped to
+  the tenant and the version. Accepting only the exact spelling keeps anything else out of the queries.
+- **Pinned by.** `tests/unit/test_cursors.py::test_garbage_is_an_invalid_cursor`,
+  `::test_a_rows_cursor_is_refused_by_rejected`, `::test_an_edited_cursor_is_refused_or_is_exactly_another_cursor`,
+  `tests/api/test_versions.py::test_unknown_dataset_is_404`,
   `tests/api/test_rows.py::test_unbuilt_version_is_409_not_built`, `::test_cursor_for_another_version_is_422`.
 
 ### A17. `match_rate` when no left row has a value
 - **Decision.** It is 0.0, so the decision is `unsafe`. `left_rows` and `right_rows` count all rows of each clean
-  table.
+  table. The 0.95 bar is compared in integers (matched × 20 ≥ left values × 19), so rounding can't tip a join that
+  matches exactly 95%.
 - **Why.** A join that matches nothing is not safe, and 0/0 must not crash or read as 100%.
-- **Pinned by.** `tests/unit/test_joins.py::test_no_left_values_means_match_rate_zero_and_unsafe`.
+- **Pinned by.** `tests/unit/test_joins.py::test_no_left_values_means_match_rate_zero_and_unsafe`,
+  `::test_safe_needs_no_double_counting_and_a_match_rate_of_at_least_95_percent` (case `exactly 95 percent`).
 
 ### A18. Activate blocks, reuses only a fresh build, and gives up with a 503
 - **Decision.**
@@ -203,8 +231,8 @@ tracks which tests exist.
 
 ### A20. Unusual raw values and request bodies
 - **Decision.**
-  - A raw value that is a JSON number or boolean is read as its JSON text (`row_data ->> key`). JSON `null` counts
-    as missing.
+  - A raw value that is a JSON number or boolean is read as its JSON text (`row_data ->> key`). JSON `null` reads
+    as no value, so it is empty. The key still counts as present for `column_exists`, as `row_data ? key` does.
   - `empty_values` match the trimmed value exactly, case-sensitive.
   - An ID column with `can_be_empty: true` is accepted, but an empty ID part still fails `id_not_empty`, and the
     build still rejects that row.
@@ -213,7 +241,10 @@ tracks which tests exist.
   rows are the only other source.
 - **Pinned by.** `tests/db/test_raw_reader.py::test_json_numbers_read_as_text_and_null_as_missing`,
   `tests/unit/test_checks.py::test_empty_values_match_exactly_after_trimming`,
-  `tests/api/test_suggestions.py::test_extra_fields_are_ignored`, `::test_confidence_outside_0_to_1_is_422`.
+  `::test_column_exists_counts_a_key_holding_json_null`, `::test_an_empty_id_part_also_fails_when_the_column_may_be_empty`,
+  `tests/unit/test_design.py::test_accepted` (case `extra fields`), `::test_refused` (cases `confidence above 1`,
+  `confidence below 0`), `tests/api/test_suggestions.py::test_extra_fields_are_ignored`,
+  `::test_confidence_outside_0_to_1_is_422`.
 
 ### A21. API keys and path matching
 - **Decision.**
@@ -237,7 +268,8 @@ tracks which tests exist.
   - Every error is `application/problem+json` with `type` (`https://schoolsync.dev/problems/<code>`), `title`,
     `status`, `detail` (what to do next) and `request_id`.
   - Validation 422s add `errors`, a list of `{path, message}`. `path` is dotted, starting at the request part:
-    `body.columns.0.type`, `query.limit`. Neither repeats the client's input.
+    `body.columns.0.type`, `query.limit`. Neither repeats the client's input, except that a design error names
+    its column by a valid `source_name` (A29).
   - Approval 409s add `result`, as in the contract.
   - Framework 404 and 405 use the codes `not_found` and `method_not_allowed`.
   - Anything unexpected is a 500 `internal_error`, with no trace; the trace goes to the log.
@@ -305,3 +337,26 @@ tracks which tests exist.
 - **Pinned by.** `tests/api/test_versions.py::test_unknown_dataset_is_404`,
   `::test_a_dataset_with_raw_rows_but_no_versions_lists_nothing`, `::test_list_is_oldest_first_and_kept_without_raw_rows`,
   `::test_a_hostile_dataset_name_is_only_a_value`.
+
+### A29. Suggestion and approval bodies, beyond the listed 422s
+- **Decision.**
+  - `null` is never a value. An optional field (`tenant_id`, `format`, `empty_values`, `confidence`, `approved_by`,
+    every override field) is either left out or given with its type, so `"format": null` is a 422.
+  - Free text PostgreSQL can't store is a 422 `unstorable_text`: a NUL character, or half of a surrogate pair (JSON
+    can spell `\ud800` alone; UTF-8 can't encode it). This covers `empty_values` too.
+  - A date's `format` must be one of the six spellings exactly, case included: `dd/mm/yyyy` is a 422.
+  - A `format` on a column that isn't a date is accepted and ignored: it doesn't change the design hash, and the
+    version detail leaves it out (A9).
+  - `confidence` must be a JSON number from 0 to 1: `true`, `"0.9"` and `NaN` are 422s.
+  - An approval may not name the same `source_name` twice (which override wins would be a guess), nor a column the
+    suggestion doesn't have.
+  - Overrides are merged first, then the merged design is validated like a suggestion. An override that makes a
+    column a date without a format, or gives two columns one meaning, is a 422, and nothing is checked.
+  - Every error is reported at once, in body order, each with its JSON path. An error names its column by
+    `source_name` when that is valid (1 to 200 storable characters) and by position (`columns[3]`) otherwise, so
+    an invalid name is never echoed back.
+- **Why.** Each is the narrowest reading of "a field is missing or of the wrong type". A NUL or a lone surrogate
+  would otherwise fail inside the database as a 500. Reporting every error at once saves a client round trips.
+- **Pinned by.** `tests/unit/test_design.py::test_refused` (a case per rule), `::test_overrides_refused`,
+  `::test_every_error_is_reported_at_once_in_body_order`, `::test_a_source_name_that_breaks_a_rule_is_never_echoed`,
+  `::test_storable_text_has_no_nul_and_no_lone_surrogate`.
