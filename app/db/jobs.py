@@ -52,8 +52,8 @@ class Claim:
 
 
 EXHAUSTED: Final = (
-    "The build was interrupted {attempts} times without finishing (each time the worker running it stopped), so it "
-    "was given up. Start it again with POST .../builds; if this keeps happening, report the job_id."
+    "The build's worker died {attempts} times before the build finished, so it was given up. Start it again with "
+    "POST .../builds; if this keeps happening, report the job_id."
 )
 
 _RECLAIM = """
@@ -63,7 +63,7 @@ _RECLAIM = """
            SELECT job_id FROM jobs
             WHERE status = 'running'
               AND heartbeat_at < now() - make_interval(secs => %(stale_after_s)s)
-              AND attempts < %(max_attempts)s
+              AND attempts - stops < %(max_attempts)s  -- claims that ended in a crash (graceful stops don't count)
             ORDER BY seq
             LIMIT 1
               FOR UPDATE SKIP LOCKED)
@@ -134,10 +134,11 @@ def give_up_exhausted(conn: psycopg.Connection, *, stale_after_s: float, max_att
     rows = conn.execute(
         """
         UPDATE jobs
-           SET status = 'failed', finished_at = now(), error = replace(%(error)s, '{attempts}', attempts::text)
+           SET status = 'failed', finished_at = now(),
+               error = replace(%(error)s, '{attempts}', (attempts - stops)::text)
          WHERE status = 'running'
            AND heartbeat_at < now() - make_interval(secs => %(stale_after_s)s)
-           AND attempts >= %(max_attempts)s
+           AND attempts - stops >= %(max_attempts)s
         RETURNING job_id, seq, tenant_id, dataset_id, version, attempts
         """,
         {"error": EXHAUSTED, "stale_after_s": stale_after_s, "max_attempts": max_attempts},
@@ -198,10 +199,11 @@ def fail(conn: psycopg.Connection, claim: Claim, error: str, timings: Mapping[st
 
 
 def requeue(conn: psycopg.Connection, claim: Claim) -> bool:
-    """Put a job back in the queue (the worker is stopping). Its attempt still counts."""
+    """Put a job back in the queue (the worker is stopping). A graceful stop doesn't use up an attempt (A38): the
+    claim still counts in `attempts`, the fencing token, and `stops` takes it back off the crash count."""
     cursor = conn.execute(
         """
-        UPDATE jobs SET status = 'queued', started_at = NULL, heartbeat_at = NULL
+        UPDATE jobs SET status = 'queued', started_at = NULL, heartbeat_at = NULL, stops = stops + 1
          WHERE job_id = %s AND attempts = %s AND status = 'running'
         """,
         (claim.job_id, claim.attempt),

@@ -183,6 +183,59 @@ def test_stopping_requeues_a_build_that_does_not_finish_in_time(fast: Service, m
     assert build_sql.staging_tables_in(fast.conn) == []
 
 
+def test_graceful_stops_never_use_up_attempts(fast: Service, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A38: three stops in a row, as many as JOB_MAX_ATTEMPTS allows crashes, and the job still succeeds, even after
+    a crash on top. A queued job is always claimed again, so without that crash this test couldn't tell whether the
+    stops had used up attempts: had they, the crashed claim would be the fourth and the job would be given up."""
+    fast.add_rows("students", [{"Roll": "1"}])
+    version = fast.save_version("students", [ROLL])
+    job_id = fast.queue("students", version)
+    with monkeypatch.context() as slow:
+        slow_read(slow, 30)
+        for stop in range(1, 4):
+            worker = Worker(fast.settings, threads=1)
+            worker.start()
+            wait_for(lambda: job_row(fast, job_id)[0] == "running", "the build to start")
+            worker.stop(grace_s=0.2)
+            assert job_row(fast, job_id) == ("queued", stop, None)
+
+    assert fast.claim() is not None  # then a worker claims it and dies without a word
+    fast.conn.execute("UPDATE jobs SET heartbeat_at = now() - interval '1 hour' WHERE job_id = %s", (job_id,))
+
+    worker = Worker(fast.settings, threads=1)
+    worker.start()
+    try:
+        wait_for(lambda: job_row(fast, job_id)[0] == "succeeded", "the build to finish after three stops and a crash")
+    finally:
+        worker.stop(grace_s=2)
+    assert fast.conn.execute("SELECT attempts, stops FROM jobs WHERE job_id = %s", (job_id,)).fetchone() == (5, 3)
+
+
+def test_only_crashes_count_towards_the_limit(fast: Service) -> None:
+    """After two stops and two crashes, a stale job has crashed twice: it is re-claimed, not given up."""
+    fast.add_rows("students", [{"Roll": "1"}])
+    version = fast.save_version("students", [ROLL])
+    job_id = fast.queue("students", version)
+    assert fast.claim() is not None
+    fast.conn.execute(
+        "UPDATE jobs SET attempts = 4, stops = 2, heartbeat_at = now() - interval '1 hour' WHERE job_id = %s",
+        (job_id,),
+    )
+
+    def give_up() -> list[str]:
+        exhausted = jobs.give_up_exhausted(fast.conn, stale_after_s=fast.settings.job_stale_after_s, max_attempts=3)
+        return [str(claim.job_id) for claim in exhausted]
+
+    assert give_up() == []
+    reclaimed = fast.claim()
+    assert reclaimed is not None
+    assert (str(reclaimed.job_id), reclaimed.attempt) == (job_id, 5)
+
+    fast.conn.execute("UPDATE jobs SET heartbeat_at = now() - interval '1 hour' WHERE job_id = %s", (job_id,))
+    assert give_up() == [job_id]
+    assert job_row(fast, job_id)[2] == jobs.EXHAUSTED.replace("{attempts}", "3")
+
+
 @pytest.fixture
 def json_logs() -> Iterator[Callable[[], list[dict[str, Any]]]]:
     stream = io.StringIO()
