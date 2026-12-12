@@ -28,7 +28,7 @@ select = [
 
 [tool.mypy]
 python_version = "3.11"
-files = ["app", "scripts", "tests/unit"]
+files = ["app", "migrations", "scripts", "tests/unit", "tests/db"]
 plugins = ["pydantic.mypy"]
 warn_unused_configs = true
 warn_redundant_casts = true
@@ -52,6 +52,6 @@ extra_checks = true
 
 [tool.pytest.ini_options]
 # Our tests. tests/public runs separately, against a running service (scripts/run_public_tests.py).
-testpaths = ["tests/unit"]
+testpaths = ["tests/unit", "tests/db"]
 pythonpath = ["."]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
