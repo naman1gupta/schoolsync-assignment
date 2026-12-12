@@ -57,3 +57,17 @@ def service(migrated_db: str) -> Iterator[Service]:
         yield helper
     finally:
         helper.close()
+
+
+@pytest.fixture(scope="module")
+def seeded(db_url: str) -> Iterator[Service]:
+    """The term 1 seed, migrated and loaded once per module; the module's tests share it (tests/db/seed.py)."""
+    testdb.reset(db_url)
+    testdb.migrate(db_url)
+    testdb.load_seed(db_url, 1)
+    settings = Settings(_env_file=None, database_url=db_url)
+    helper = Service(db_url, open_pool(settings), settings)
+    try:
+        yield helper
+    finally:
+        helper.close()

@@ -16,59 +16,22 @@ Two sets of designs:
 
 from __future__ import annotations
 
-import ast
 import json
 from collections import Counter
-from collections.abc import Iterator
-from typing import Any
 
 import psycopg
 import pytest
 
 from app.api.schemas import CheckResultOut
-from app.config import ROOT, Settings
 from app.db import builds as build_sql
-from app.db.pool import open_pool
 from app.domain.design import parse_suggestion
 from app.services import suggestions
 from app.services.versions import get_version
-from scripts import testdb
 from tests.db.building import Service
-
-SEED_DESIGNS = sorted(path.stem for path in (ROOT / "suggestions" / "term_1").glob("*.json"))
-TENANTS = ("green_valley", "sunrise")
+from tests.db.seed import SEED_DESIGNS, approve_with_fixes, seed_design
 
 Counts = dict[tuple[str, str | None], int]
 Rejected = tuple[str, int, str | None, str]
-
-
-def term1_fixes() -> dict[tuple[str, str], list[dict[str, Any]]]:
-    tree = ast.parse((ROOT / "tests" / "public" / "conftest.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "TERM1_FIXES" for t in node.targets):
-            fixes: dict[tuple[str, str], list[dict[str, Any]]] = ast.literal_eval(node.value)
-            return fixes
-    raise AssertionError("TERM1_FIXES not found in tests/public/conftest.py")
-
-
-@pytest.fixture(scope="module")
-def seeded(db_url: str) -> Iterator[Service]:
-    testdb.reset(db_url)
-    testdb.migrate(db_url)
-    testdb.load_seed(db_url, 1)
-    settings = Settings(_env_file=None, database_url=db_url)
-    service = Service(db_url, open_pool(settings), settings)
-    try:
-        yield service
-    finally:
-        service.close()
-
-
-def seed_design(stem: str) -> tuple[str, dict[str, Any]]:
-    """(tenant, suggestion body) of a term 1 seed suggestion file such as green_valley_exam_marks."""
-    tenant = next(t for t in TENANTS if stem.startswith(f"{t}_"))
-    design = json.loads((ROOT / "suggestions" / "term_1" / f"{stem}.json").read_text(encoding="utf-8"))
-    return tenant, {"dataset": stem.removeprefix(f"{tenant}_"), "columns": design["columns"]}
 
 
 def expected_from(checks: list[CheckResultOut]) -> Counts:
@@ -117,20 +80,13 @@ def test_the_build_sql_rejects_what_the_suggestion_as_written_counted(seeded: Se
 
 @pytest.mark.parametrize("stem", SEED_DESIGNS)
 def test_the_build_rejects_exactly_what_the_checks_counted(seeded: Service, stem: str) -> None:
-    tenant, body = seed_design(stem)
-    dataset = body["dataset"]
-    result = suggestions.create(seeded.pool, tenant, json.dumps(body).encode())
-    if result.decision != "approved":
-        approval = {"approved_by": "tests", "columns": term1_fixes().get((tenant, dataset), [])}
-        result = suggestions.approve(seeded.pool, tenant, result.suggestion_id, json.dumps(approval).encode())
-    assert result.decision == "approved", result.checks
-    assert result.version is not None
+    tenant, dataset, version, result = approve_with_fixes(seeded, stem)
 
-    job = seeded.build(dataset, result.version, tenant)
-    items = seeded.all_rejected(dataset, result.version, tenant=tenant)
+    job = seeded.build(dataset, version, tenant)
+    items = seeded.all_rejected(dataset, version, tenant=tenant)
 
     rejected = [(i["source_file"], i["source_row"], i["column"], i["reason"]) for i in items]
-    columns = get_version(seeded.pool, tenant, dataset, result.version).columns
+    columns = get_version(seeded.pool, tenant, dataset, version).columns
     id_columns = {column["source_name"] for column in columns if column["part_of_id"]}
     expected = expected_from(result.checks)
     assert counted(rejected, id_columns, expected) == expected

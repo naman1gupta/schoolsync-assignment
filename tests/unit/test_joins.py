@@ -1,10 +1,22 @@
-"""Judging a join (openapi.yaml POST /joins/check; A17)."""
+"""Judging a join and reading its request (openapi.yaml POST /joins/check; A17, A41)."""
 
 from __future__ import annotations
 
 import pytest
 
-from app.domain.joins import JoinCheck, JoinCounts, JoinDecision, JoinKind, join_kind, judge, match_rate
+from app.domain.design import InvalidDesign, Meaning
+from app.domain.joins import (
+    JoinCheck,
+    JoinCounts,
+    JoinDecision,
+    JoinKind,
+    JoinRequest,
+    JoinSide,
+    join_kind,
+    judge,
+    match_rate,
+    parse_join_request,
+)
 
 
 def counts(left_values: int = 100, matched: int = 100, double_counts: bool = False) -> JoinCounts:
@@ -78,3 +90,47 @@ def test_judge_reports_every_field() -> None:
 def test_impossible_counts_are_a_bug(left_rows: int, right_rows: int, left_values: int, matched: int) -> None:
     with pytest.raises(ValueError, match="impossible join counts"):
         JoinCounts(left_rows, right_rows, True, True, left_values, matched, False)
+
+
+# -- the request body (A41) --------------------------------------------------------------------------------------
+
+
+def a_side(**fields: object) -> dict[str, object]:
+    return {"dataset": "exam_marks", "column": "student_id"} | fields
+
+
+@pytest.mark.parametrize(
+    ("version", "read_as"),
+    [
+        pytest.param(None, None, id="left out"),
+        pytest.param(3, 3, id="an integer"),
+        pytest.param(3.0, 3, id="3.0, an integer to JSON Schema"),
+    ],
+)
+def test_a_version_is_an_optional_integer(version: object, read_as: int | None) -> None:
+    left = a_side() if version is None else a_side(version=version)
+    request = parse_join_request({"left": left, "right": a_side(version=None)})
+    assert request == JoinRequest(
+        JoinSide("exam_marks", Meaning.STUDENT_ID, read_as), JoinSide("exam_marks", Meaning.STUDENT_ID, None)
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "errors"),
+    [
+        pytest.param({"left": a_side(version=True), "right": a_side()}, [("left", "version")], id="true"),
+        pytest.param({"left": a_side(), "right": a_side(version="3")}, [("right", "version")], id="a string"),
+        pytest.param({"left": a_side(version=3.5), "right": a_side()}, [("left", "version")], id="a fraction"),
+        pytest.param({"left": a_side(column="roll_no"), "right": a_side()}, [("left", "column")], id="unknown meaning"),
+        pytest.param({"left": a_side(column=None), "right": a_side()}, [("left", "column")], id="null meaning"),
+        pytest.param({"left": {"column": "student_id"}, "right": a_side()}, [("left", "dataset")], id="no dataset"),
+        pytest.param({"left": a_side(dataset=7), "right": a_side()}, [("left", "dataset")], id="dataset not text"),
+        pytest.param({"left": a_side()}, [("right",)], id="no right"),
+        pytest.param({"left": None, "right": []}, [("left",), ("right",)], id="sides not objects"),
+        pytest.param([a_side(), a_side()], [()], id="not an object"),
+    ],
+)
+def test_a_body_of_the_wrong_shape_is_refused_by_path(body: object, errors: list[tuple[str, ...]]) -> None:
+    with pytest.raises(InvalidDesign) as refused:
+        parse_join_request(body)
+    assert [error.path for error in refused.value.errors] == errors
