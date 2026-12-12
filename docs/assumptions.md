@@ -192,6 +192,9 @@ tracks which tests exist.
   - A cursor names its version. Without a `version` parameter, the next page reads the cursor's version even if a
     newer build has become the default since, so a paged read never mixes versions.
   - A cursor used with a different `version` parameter is a 422 `invalid_cursor`.
+  - A cursor names its dataset too (a `/failures` cursor, its suggestion), so another dataset's or suggestion's
+    cursor is a 422 `invalid_cursor` even when its version or check run has the same number. Found by Phase 7's
+    hostile-cursor test: before, such a cursor was accepted and paged this dataset from the other's position.
   - So is any other cursor the service did not write: over 4,096 characters, not base64url JSON, the other
     endpoint's cursor (each names its kind, `rows` or `rejected`), a number outside its column's range, or a valid
     cursor spelled another way (other spacing, key order or base64 padding bits).
@@ -204,7 +207,9 @@ tracks which tests exist.
   `tests/api/test_rows.py::test_unbuilt_version_is_409_not_built`, `::test_cursor_for_another_version_is_422`,
   `::test_a_dataset_with_raw_rows_but_no_version_is_409_unless_a_version_is_named`,
   `::test_a_cursor_keeps_reading_its_version_when_the_default_moves`,
-  `::test_a_bad_cursor_is_422_before_anything_is_looked_up`,
+  `::test_a_bad_cursor_is_422_before_anything_is_looked_up`, `::test_a_cursor_for_another_dataset_is_422`,
+  `tests/api/test_failures.py::test_another_suggestions_cursor_is_422_even_with_the_same_run`,
+  `tests/api/test_hostile_names.py::test_a_hostile_cursor_is_422`,
   `tests/db/test_build.py::test_the_default_version_is_the_highest_built_one`.
 
 ### A17. `match_rate` when no left row has a value

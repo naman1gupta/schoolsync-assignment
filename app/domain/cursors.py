@@ -1,18 +1,20 @@
 """Opaque page cursors for GET /rows, GET /rejected and GET /suggestions/{id}/failures (decision 11; keyset pagination).
 
-A cursor is the base64url form (no padding) of compact JSON: {"k": kind, "v": version, "f": source_file,
+A cursor is the base64url form (no padding) of compact JSON: {"k": kind, "d": dataset, "v": version, "f": source_file,
 "r": source_row, "i": raw id}, plus "c" (the column) for /rejected. The next page starts just after that row or item.
-The cursor pins the version, so a paged read never mixes versions; the API answers 422 when a request names another
-version (A16). A /failures cursor is {"k", "n": run, "x": check index, "f", "r", "i"}: it pins the check run the same
-way, so a paged read of a suggestion's failures never mixes the run it started on with a later one.
+The cursor pins the dataset and the version, so a paged read never wanders into another dataset or mixes versions; the
+API answers 422 when a request names another dataset or version (A16). A /failures cursor is {"k", "s": suggestion id,
+"n": run, "x": check index, "f", "r", "i"}: it pins the suggestion and the check run the same way, so a paged read of
+a suggestion's failures never mixes it with another suggestion's, or the run it started on with a later one.
 
 Why there is no signature: a cursor grants nothing. Every query that uses one is scoped to the caller's tenant, which
 comes from the API key and never from the cursor, and to the version the request reads. Editing f, r or i only moves
 where a page starts inside data the caller may already read, and paging would reach it anyway. Editing v names either
 a version the request does not read (422) or one of the caller's own versions. So a forged cursor reveals nothing, and
 there is no secret to keep, rotate, or lose on a restart. What a cursor does need is protection from accidents: a
-truncated copy, one from the other endpoint, one edited by hand. The decoders accept exactly what encode_cursor makes
-and nothing else; anything else is InvalidCursor, which the API answers with a 422 invalid_cursor.
+truncated copy, one from the other endpoint or another dataset or suggestion, one edited by hand. The decoders accept
+exactly what encode_cursor makes and nothing else; anything else is InvalidCursor, which the API answers with a 422
+invalid_cursor. The services compare the cursor's dataset or suggestion with the request's.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ class InvalidCursor(ValueError):  # noqa: N818  (the name says what the client s
 class RowsCursor:
     """The last row of a /rows page, which is ordered by source_file, source_row, then raw id."""
 
+    dataset: str
     version: int
     source_file: str
     source_row: int
@@ -56,6 +59,7 @@ class RejectedCursor:
     """The last item of a /rejected page, which is ordered by source_file, source_row, raw id, then column, with the
     null column of a duplicate_id first (A15)."""
 
+    dataset: str
     version: int
     source_file: str
     source_row: int
@@ -68,6 +72,7 @@ class FailuresCursor:
     """The last item of a /failures page, which is ordered by check index, source_file, source_row, then raw id, within
     one check run."""
 
+    suggestion_id: str
     run: int
     check_index: int
     source_file: str
@@ -85,9 +90,9 @@ def encode_cursor(cursor: Cursor) -> str:
     """The cursor as an opaque, URL-safe string."""
     payload: dict[str, object] = {"k": _KIND[type(cursor)]}
     if isinstance(cursor, FailuresCursor):
-        payload.update({"n": cursor.run, "x": cursor.check_index})
+        payload.update({"s": cursor.suggestion_id, "n": cursor.run, "x": cursor.check_index})
     else:
-        payload["v"] = cursor.version
+        payload.update({"d": cursor.dataset, "v": cursor.version})
     payload.update({"f": cursor.source_file, "r": cursor.source_row, "i": cursor.raw_id})
     if isinstance(cursor, RejectedCursor):
         payload["c"] = cursor.column
@@ -131,9 +136,9 @@ def _exactly(cursor: _C, text: str) -> _C:
     return cursor
 
 
-_ROWS_KEYS: Final = frozenset({"k", "v", "f", "r", "i"})
+_ROWS_KEYS: Final = frozenset({"k", "d", "v", "f", "r", "i"})
 _REJECTED_KEYS: Final = _ROWS_KEYS | {"c"}
-_FAILURES_KEYS: Final = frozenset({"k", "n", "x", "f", "r", "i"})
+_FAILURES_KEYS: Final = frozenset({"k", "s", "n", "x", "f", "r", "i"})
 
 
 def decode_rows_cursor(text: str) -> RowsCursor:
@@ -141,6 +146,7 @@ def decode_rows_cursor(text: str) -> RowsCursor:
     an out-of-range number, or any edit at all."""
     payload = _payload(text, _KIND[RowsCursor], _ROWS_KEYS)
     cursor = RowsCursor(
+        _text(payload, "d"),
         _integer(payload, "v", 1, INT4_MAX),
         _text(payload, "f"),
         _integer(payload, "r", INT4_MIN, INT4_MAX),
@@ -153,6 +159,7 @@ def decode_rejected_cursor(text: str) -> RejectedCursor:
     """The RejectedCursor encode_cursor made; InvalidCursor for anything else (see decode_rows_cursor)."""
     payload = _payload(text, _KIND[RejectedCursor], _REJECTED_KEYS)
     cursor = RejectedCursor(
+        _text(payload, "d"),
         _integer(payload, "v", 1, INT4_MAX),
         _text(payload, "f"),
         _integer(payload, "r", INT4_MIN, INT4_MAX),
@@ -166,6 +173,7 @@ def decode_failures_cursor(text: str) -> FailuresCursor:
     """The FailuresCursor encode_cursor made; InvalidCursor for anything else (see decode_rows_cursor)."""
     payload = _payload(text, _KIND[FailuresCursor], _FAILURES_KEYS)
     cursor = FailuresCursor(
+        _text(payload, "s"),
         _integer(payload, "n", 1, INT4_MAX),
         _integer(payload, "x", 0, INT4_MAX),
         _text(payload, "f"),

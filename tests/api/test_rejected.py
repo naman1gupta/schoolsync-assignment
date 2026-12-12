@@ -106,8 +106,11 @@ def test_another_tenant_reads_nothing(client: TestClient, rejecting: tuple[str, 
 @pytest.mark.parametrize(
     "cursor",
     [
-        pytest.param(encode_cursor(RowsCursor(1, "a.csv", 1, 1)), id="a /rows cursor"),
-        pytest.param(encode_cursor(RejectedCursor(2, "a.csv", 1, 1, None)), id="another version's cursor"),
+        pytest.param(encode_cursor(RowsCursor("nothing_here", 1, "a.csv", 1, 1)), id="a /rows cursor"),
+        pytest.param(
+            encode_cursor(RejectedCursor("nothing_here", 2, "a.csv", 1, 1, None)), id="another version's cursor"
+        ),
+        pytest.param(encode_cursor(RejectedCursor("students", 1, "a.csv", 1, 1, None)), id="another dataset's cursor"),
         pytest.param("%%%", id="not a cursor"),
     ],
 )

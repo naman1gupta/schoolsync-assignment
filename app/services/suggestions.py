@@ -267,18 +267,20 @@ def failures(
             "column must not contain NUL (U+0000) or an unpaired surrogate. Send a source column name.",
             extra={"errors": [{"path": "query.column", "message": "not a storable string"}]},
         )
+    after = None
+    if cursor is not None:
+        try:
+            after = decode_failures_cursor(cursor)
+        except InvalidCursor as error:
+            raise invalid_cursor(str(error)) from None
+        if after.suggestion_id != str(sid):
+            raise invalid_cursor("it was made for another suggestion")
     with pool.connection() as conn:
         record = suggestions.get(conn, tenant, sid)
         if record is None:
             raise _unknown_suggestion()
-        after = None
-        if cursor is not None:
-            try:
-                after = decode_failures_cursor(cursor)
-            except InvalidCursor as error:
-                raise invalid_cursor(str(error)) from None
-            if after.run > record.run:
-                raise invalid_cursor("it names a check run this suggestion doesn't have")
+        if after is not None and after.run > record.run:
+            raise invalid_cursor("it names a check run this suggestion doesn't have")
         run = after.run if after is not None else record.run
         items = check_failures.page(conn, tenant, sid, run, check=check, column=column, after=after, limit=limit + 1)
     more, items = len(items) > limit, items[:limit]
@@ -286,7 +288,7 @@ def failures(
     if more:
         last = items[-1]
         next_cursor = encode_cursor(
-            FailuresCursor(run, last.check_index, last.source_file, last.source_row, last.raw_id)
+            FailuresCursor(str(sid), run, last.check_index, last.source_file, last.source_row, last.raw_id)
         )
     return FailuresPage(
         suggestion_id=str(sid),

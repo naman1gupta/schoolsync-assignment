@@ -113,23 +113,43 @@ def test_a_cursor_pins_its_check_run(client: TestClient, make_dataset: Callable[
     assert (latest["run"], latest["items"]) == (2, [])  # Marks is text now: nothing fails
 
 
-BAD_REQUESTS: dict[str, tuple[dict[str, Any], str]] = {
-    "an unknown check": ({"check": "spelling"}, "invalid_request"),
-    "limit 0": ({"limit": 0}, "invalid_request"),
-    "limit 1001": ({"limit": 1001}, "invalid_request"),
-    "a column with NUL": ({"column": "Ma\x00rks"}, "invalid_request"),
-    "a garbage cursor": ({"cursor": "not-a-cursor"}, "invalid_cursor"),
-    "a /rows cursor": ({"cursor": encode_cursor(RowsCursor(1, "a.csv", 1, 1))}, "invalid_cursor"),
+OTHER_SUGGESTION = "00000000-0000-4000-8000-000000000000"
+BAD_REQUESTS: dict[str, tuple[Callable[[str], dict[str, Any]], str]] = {
+    "an unknown check": (lambda _: {"check": "spelling"}, "invalid_request"),
+    "limit 0": (lambda _: {"limit": 0}, "invalid_request"),
+    "limit 1001": (lambda _: {"limit": 1001}, "invalid_request"),
+    "a column with NUL": (lambda _: {"column": "Ma\x00rks"}, "invalid_request"),
+    "a garbage cursor": (lambda _: {"cursor": "not-a-cursor"}, "invalid_cursor"),
+    "a /rows cursor": (lambda _: {"cursor": encode_cursor(RowsCursor("t", 1, "a.csv", 1, 1))}, "invalid_cursor"),
     "a cursor for a run that doesn't exist": (
-        {"cursor": encode_cursor(FailuresCursor(2, 0, "a.csv", 1, 1))},
+        lambda sid: {"cursor": encode_cursor(FailuresCursor(sid, 2, 0, "a.csv", 1, 1))},
+        "invalid_cursor",
+    ),
+    "another suggestion's cursor": (
+        lambda _: {"cursor": encode_cursor(FailuresCursor(OTHER_SUGGESTION, 1, 0, "a.csv", 1, 1))},
         "invalid_cursor",
     ),
 }
 
 
 @pytest.mark.parametrize(("params", "code"), BAD_REQUESTS.values(), ids=BAD_REQUESTS.keys())
-def test_a_bad_request_is_422(client: TestClient, suggestion: str, params: dict[str, Any], code: str) -> None:
-    problem(page(client, suggestion, **params), 422, code)
+def test_a_bad_request_is_422(
+    client: TestClient, suggestion: str, params: Callable[[str], dict[str, Any]], code: str
+) -> None:
+    problem(page(client, suggestion, **params(suggestion)), 422, code)
+
+
+def test_another_suggestions_cursor_is_422_even_with_the_same_run(
+    client: TestClient, make_dataset: Callable[..., str]
+) -> None:
+    """Two suggestions on run 1: the first's cursor must not page the second's failures."""
+    first, second = (suggest(client, make_dataset(ROWS), DESIGN)["suggestion_id"] for _ in range(2))
+    cursor = page(client, first, limit=1).json()["next_cursor"]
+    assert cursor
+    assert page(client, first, cursor=cursor).status_code == 200
+
+    body = problem(page(client, second, cursor=cursor), 422, "invalid_cursor")
+    assert "another suggestion" in body["detail"]
 
 
 def test_an_unknown_or_another_groups_suggestion_is_404(client: TestClient, suggestion: str) -> None:

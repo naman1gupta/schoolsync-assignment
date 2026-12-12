@@ -4,9 +4,9 @@ The order of answers (CLAUDE.md "Error order"): FastAPI's own 422s (version not 
 a missing version on /rejected), then a bad cursor or a cursor that contradicts the request (422), then an unknown
 dataset or version (404), then a version with no completed build (409 not_built).
 
-A cursor pins the version it was made for (decision 11). When the request names no version, the cursor's version is
-read, so a client paging through the default version keeps reading the same one even if another becomes the default
-meanwhile. When it names a different one, that is a 422.
+A cursor pins the dataset and version it was made for (decision 11). When the request names no version, the cursor's
+version is read, so a client paging through the default version keeps reading the same one even if another becomes the
+default meanwhile. When it names a different one, or the cursor was made for another dataset, that is a 422.
 
 GET /rows is rendered by PostgreSQL (app/db/clean.py) and sent as it comes: the page is assembled from each row's JSON
 text, so a numeric such as 12345678901234567890.123456789 reaches the client with every digit.
@@ -60,6 +60,11 @@ def not_built(tenant: str, dataset: str, version: int | None) -> Problem:
     )
 
 
+def _same_dataset(dataset: str, cursor_dataset: str) -> None:
+    if cursor_dataset != dataset:
+        raise invalid_cursor("it was made for another dataset")
+
+
 def _pinned_version(version: int | None, cursor_version: int | None) -> int | None:
     if version is not None and cursor_version is not None and version != cursor_version:
         raise invalid_cursor(f"it was made for version {cursor_version}, not version {version}")
@@ -94,6 +99,7 @@ def rows(
             after = decode_rows_cursor(cursor)
         except InvalidCursor as error:
             raise invalid_cursor(str(error)) from None
+        _same_dataset(dataset, after.dataset)
     version = _pinned_version(version, after.version if after else None)
     if not is_dataset_name(dataset):
         raise _no_dataset(dataset) if version is None else _unknown_version(tenant, dataset, version)
@@ -107,7 +113,7 @@ def rows(
     next_cursor = None
     if more:
         last = page[-1]
-        next_cursor = encode_cursor(RowsCursor(version, last.source_file, last.source_row, last.raw_id))
+        next_cursor = encode_cursor(RowsCursor(dataset, version, last.source_file, last.source_row, last.raw_id))
     body = "".join(
         [
             '{"dataset":',
@@ -133,6 +139,7 @@ def rejected(
             after = decode_rejected_cursor(cursor)
         except InvalidCursor as error:
             raise invalid_cursor(str(error)) from None
+        _same_dataset(dataset, after.dataset)
         _pinned_version(version, after.version)
     if not is_dataset_name(dataset):
         raise _unknown_version(tenant, dataset, version)
@@ -144,7 +151,7 @@ def rejected(
     if more:
         last = page[-1]
         next_cursor = encode_cursor(
-            RejectedCursor(version, last.source_file, last.source_row, last.raw_id, last.column)
+            RejectedCursor(dataset, version, last.source_file, last.source_row, last.raw_id, last.column)
         )
     return RejectedPage(
         dataset=dataset,

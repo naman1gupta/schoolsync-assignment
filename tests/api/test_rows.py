@@ -162,16 +162,35 @@ def test_another_tenant_reads_nothing(client: TestClient, typed: tuple[str, int]
 
 def test_cursor_for_another_version_is_422(client: TestClient, typed: tuple[str, int]) -> None:
     dataset, version = typed
-    cursor = encode_cursor(RowsCursor(version + 1, "test.csv", 1, 1))
+    cursor = encode_cursor(RowsCursor(dataset, version + 1, "test.csv", 1, 1))
     body = problem(read(client, dataset, version=version, cursor=cursor), 422, "invalid_cursor")
     assert f"version {version + 1}" in body["detail"]
+
+
+def test_a_cursor_for_another_dataset_is_422(client: TestClient, typed: tuple[str, int]) -> None:
+    """Another dataset's real cursor, with the same version number: refused, not used to page this dataset."""
+    dataset, version = typed
+    elsewhere = encode_cursor(RowsCursor("students", version, "test.csv", 1, 1))
+    assert (
+        read(
+            client, dataset, version=version, cursor=encode_cursor(RowsCursor(dataset, version, "a", 1, 1))
+        ).status_code
+        == 200
+    )
+
+    body = problem(read(client, dataset, version=version, cursor=elsewhere), 422, "invalid_cursor")
+    assert "another dataset" in body["detail"]
+    problem(read(client, dataset, cursor=elsewhere), 422, "invalid_cursor")
 
 
 @pytest.mark.parametrize(
     "cursor",
     [
         pytest.param("garbage", id="not a cursor"),
-        pytest.param(encode_cursor(RejectedCursor(1, "test.csv", 1, 1, "Roll")), id="a /rejected cursor"),
+        pytest.param(
+            encode_cursor(RejectedCursor("nothing_here", 1, "test.csv", 1, 1, "Roll")), id="a /rejected cursor"
+        ),
+        pytest.param(encode_cursor(RowsCursor("students", 1, "test.csv", 1, 1)), id="another dataset's cursor"),
         pytest.param("x" * 5000, id="far too long"),
     ],
 )
