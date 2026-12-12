@@ -361,12 +361,23 @@ def test_a_worker_that_lost_its_claim_changes_nothing(service: Service) -> None:
     assert not jobs.fail(service.conn, claim, "late", {})
 
 
-def test_a_build_that_runs_out_of_time_fails_with_a_plain_sentence(service: Service) -> None:
+def test_a_build_that_runs_out_of_time_fails_with_a_plain_sentence(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL cancels a step that outlasts BUILD_STATEMENT_TIMEOUT_MS. One real step sleeps first, so the timeout
+    fires on any machine: a fast one builds 2,000 rows in under 1 ms a statement, and then nothing would time out."""
     service.add_rows("marks", [{"Roll": str(n), "Marks": str(n)} for n in range(1, 2001)])
     version = service.save_version("marks", [ROLL, MARKS])
     job_id = service.queue("marks", version)
     claim = service.claim()
     assert claim is not None
+    analyze = build_sql.analyze
+
+    def slow_analyze(conn: psycopg.Connection, tables: build_sql.Tables) -> None:
+        conn.execute("SELECT pg_sleep(0.5)")
+        analyze(conn, tables)
+
+    monkeypatch.setattr(build_sql, "analyze", slow_analyze)
 
     builds.run_build(service.conn, claim, service.settings.model_copy(update={"build_statement_timeout_ms": 1}))
 
