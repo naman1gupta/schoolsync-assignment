@@ -60,3 +60,11 @@ filterwarnings = [
     # haven't named it a successor and still release httpx, so we stay on httpx and silence only this one warning.
     "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
 ]
+
+[tool.coverage.run]
+branch = true
+source = ["app"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

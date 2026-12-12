@@ -7,7 +7,7 @@
 # .env through pydantic-settings; the seed loader runs through scripts/dotenv_run.py, which never overrides.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup migrate seed run test test-cycle lint bench demo
+.PHONY: help setup migrate seed run test test-cycle coverage lint bench demo
 
 VENV        := .venv
 PY          := $(VENV)/bin/python
@@ -58,6 +58,9 @@ test:  ## our unit, db and api tests on TEST_DATABASE_URL, then tests/public (PY
 
 test-cycle:  ## tests/public on a fresh TEST_DATABASE_URL through the school year: term 1, then term 2
 	$(PY) -m scripts.run_public_tests --cycle $(PYTEST_ARGS)
+
+coverage:  ## the unit tests alone, with branch coverage of app/domain (must stay at 100%)
+	$(PY) -m pytest tests/unit --cov=app.domain --cov-report=term-missing --cov-fail-under=100 $(PYTEST_ARGS)
 
 lint:  ## ruff (lint and format check) and mypy
 	$(PY) -m ruff check .
