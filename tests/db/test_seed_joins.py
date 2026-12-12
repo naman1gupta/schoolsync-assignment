@@ -49,7 +49,7 @@ def test_gv_marks_to_students_would_double_count(seeded: Service) -> None:
 
     assert (result["right_unique"], result["double_counts"], result["decision"]) == (False, True, "unsafe")
     assert result["kind"] == "many_to_many"
-    assert stats.repeated_right_matched == ["000417"]  # the one roll number entered twice
+    assert stats.repeated_right_matched == 1  # roll 000417, the one roll number entered twice
     rows = seeded.conn.execute(
         "SELECT source_row, row_data - 'Section', row_data ->> 'Section' FROM raw_records"
         " WHERE tenant_id = 'green_valley' AND dataset = 'students' AND row_data ->> 'Roll_No' = '000417'"
@@ -74,4 +74,4 @@ def test_sunrise_marks_to_students_is_safe(seeded: Service) -> None:
         "safe",
     )
     assert (result["left_unique"], result["right_unique"]) == (False, True)
-    assert stats.unmatched_left == []
+    assert stats.unmatched_left == 0

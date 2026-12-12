@@ -197,7 +197,7 @@ def test_a_version_written_with_a_point_or_null_is_read_as_given(
     assert response.status_code == 200, response.text
 
 
-def test_one_log_line_carries_the_counts_and_up_to_ten_examples(
+def test_one_log_line_carries_counts_and_no_values(
     client: TestClient, table: Callable[..., tuple[str, int]], logs: Callable[[], list[dict[str, Any]]]
 ) -> None:
     left, right = table(["1", "2", "3", "4"]), table(["1", "1", "2", "9", "9"])
@@ -218,12 +218,13 @@ def test_one_log_line_carries_the_counts_and_up_to_ten_examples(
             "match_rate": 0.5,
             "double_counts": True,
             "decision": "unsafe",
-            "repeated_right_matched": ["1"],  # 9 repeats too, but no left row matches it
-            "unmatched_left": ["3", "4"],
+            "repeated_right_matched": 1,  # 9 repeats too, but no left row matches it
+            "unmatched_left": 2,
         }
         == lines[0]
     )
     assert "repeated_right_matched" not in result
+    assert not {"1", "2", "3", "4", "9"} & {str(v) for v in lines[0].values() if isinstance(v, (str, list))}
 
 
 # -- errors, in the order the service answers them ---------------------------------------------------------------

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final
 
 import psycopg
 from psycopg import sql
@@ -127,18 +126,15 @@ def rejected_page(
 
 # -- join checks ----------------------------------------------------------------------------------------------------
 
-EVIDENCE: Final = 10
-"""How many example values a join check logs of each kind."""
-
-
 @dataclass(frozen=True)
 class JoinStats:
-    """A join check's counts, and evidence for the log: right values that repeat and are matched (each one a double
-    count), and left values that match nothing. The response carries the counts only."""
+    """A join check's counts, and two more for the log: how many distinct right values repeat and are matched (each
+    one a double count), and how many distinct left values match nothing. Counts only: the values themselves are
+    student ids, personal data that a log must not carry."""
 
     counts: JoinCounts
-    repeated_right_matched: list[str]
-    unmatched_left: list[str]
+    repeated_right_matched: int
+    unmatched_left: int
 
 
 _JOIN_COUNTS = sql.SQL(
@@ -153,10 +149,8 @@ _JOIN_COUNTS = sql.SQL(
            (SELECT coalesce(sum(n), 0) FROM l WHERE v IS NOT NULL)::bigint,
            (SELECT coalesce(sum(left_n), 0) FROM m)::bigint,
            EXISTS (SELECT FROM m WHERE right_n > 1),
-           ARRAY(SELECT m.v::text FROM m WHERE right_n > 1 ORDER BY m.v LIMIT %(evidence)s),
-           ARRAY(SELECT l.v::text FROM l
-                  WHERE l.v IS NOT NULL AND NOT EXISTS (SELECT FROM r WHERE r.v = l.v)
-                  ORDER BY l.v LIMIT %(evidence)s)
+           (SELECT count(*) FROM m WHERE right_n > 1)::bigint,
+           (SELECT count(*) FROM l WHERE l.v IS NOT NULL AND NOT EXISTS (SELECT FROM r WHERE r.v = l.v))::bigint
     """
 )
 
@@ -178,15 +172,14 @@ def join_counts(
 
     Values compare as their clean types: integers as bigint ("007" was loaded as 7), text exactly (trimmed when
     loaded; case matters). Both tables are read in one statement, so they come from one snapshot. `left` and `right`
-    may be the same table (a self-join). The evidence is ordered by the typed value (m.v, not the text it is shown
-    as), so integers come 1, 2, 10."""
+    may be the same table (a self-join)."""
     query = _JOIN_COUNTS.format(
         left_table=left,
         left_column=sql.Identifier(left_column),
         right_table=right,
         right_column=sql.Identifier(right_column),
     )
-    row = conn.execute(query, {"evidence": EVIDENCE}).fetchone()
+    row = conn.execute(query).fetchone()
     if row is None:
         raise RuntimeError("the join count returned no row")
     left_rows, right_rows, left_unique, right_unique, left_values, matched, double_counts, repeated, unmatched = row
@@ -199,7 +192,7 @@ def join_counts(
         matched=matched,
         double_counts=double_counts,
     )
-    return JoinStats(counts, list(repeated), list(unmatched))
+    return JoinStats(counts, int(repeated), int(unmatched))
 
 
 def clean_table(dataset_id: int, version: int) -> sql.Composable:

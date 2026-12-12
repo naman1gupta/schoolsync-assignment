@@ -78,13 +78,13 @@ def test_a_self_join_counts_one_table_against_itself(conn: psycopg.Connection, v
     assert clean.join_counts(conn, LEFT, "student_id", LEFT, "student_id").counts == oracle(values, values)
 
 
-def test_the_evidence_is_matched_repeats_and_unmatched_left_values_at_most_ten_each(conn: psycopg.Connection) -> None:
+def test_the_log_counts_distinct_matched_repeats_and_unmatched_left_values(conn: psycopg.Connection) -> None:
     left = [*range(1, 31), None, None]
     right = [1, 1, 2, 3, 3, 4, *[n for n in range(5, 18) for _ in (0, 1)], 99, 99]  # 99 repeats but is never matched
     load(conn, "bigint", left, right)
 
     stats = clean.join_counts(conn, LEFT, "student_id", RIGHT, "student_id")
 
-    assert stats.repeated_right_matched == ["1", "3", "5", "6", "7", "8", "9", "10", "11", "12"]
-    assert stats.unmatched_left == [str(n) for n in range(18, 28)]
+    assert stats.repeated_right_matched == 15  # 1, 3 and 5 to 17; 99 repeats but is never matched
+    assert stats.unmatched_left == 13  # 18 to 30; the two empty values never count
     assert stats.counts == oracle(left, right)

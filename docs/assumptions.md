@@ -690,9 +690,10 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
   - A self-join (the same dataset and version on both sides) is counted like any other.
   - It is counted in one SQL statement from per-value counts: each side is grouped by value and only the two
     aggregates are joined, never the rows, so the work stays linear in the two tables' rows (`docs/scaling.md`).
-  - One log line, `join checked`, carries the counts and, as evidence, up to 10 right values that repeat and are
-    matched and up to 10 left values that match nothing, in value order. The response keeps exactly the contract's
-    eight keys; `docs/api-notes.md` section 12 proposes an `examples` field.
+  - One log line, `join checked`, carries counts only: the response's counts, how many distinct right values repeat
+    and are matched (each one a double count), and how many distinct left values match nothing. Never the values:
+    they are student ids, personal data a log must not hold. The response keeps exactly the contract's eight keys;
+    `docs/api-notes.md` section 12 proposes an `examples` field for the client that asked.
 - **Why.** The contract words each field; these are the narrowest readings of those words, and the order puts the
   answer that can never succeed (422) before the one that only needs a build (409).
 - **Pinned by.** `tests/unit/test_joins.py::test_kind_comes_from_the_two_uniqueness_flags`,
@@ -700,14 +701,14 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
   `::test_a_version_is_an_optional_integer`, `::test_a_body_of_the_wrong_shape_is_refused_by_path`,
   `tests/db/test_join_counts.py::test_integer_columns_count_as_the_definitions_say`,
   `::test_text_columns_compare_exactly`, `::test_a_self_join_counts_one_table_against_itself` (Hypothesis, against
-  the definitions applied in Python), `::test_the_evidence_is_matched_repeats_and_unmatched_left_values_at_most_ten_each`,
+  the definitions applied in Python), `::test_the_log_counts_distinct_matched_repeats_and_unmatched_left_values`,
   `tests/api/test_joins.py::test_every_kind`, `::test_exactly_95_percent_is_safe_and_just_below_is_not`,
   `::test_match_rate_is_zero_when_no_left_value_is_non_empty`, `::test_empty_values_never_match_but_are_rows`,
   `::test_integers_match_as_numbers`, `::test_text_matches_exactly_after_trimming`,
   `::test_a_matched_repeated_right_value_double_counts`,
   `::test_an_unmatched_repeated_right_value_does_not_double_count`, `::test_explicit_versions_pin_each_side`,
   `::test_a_self_join_works`, `::test_a_version_written_with_a_point_or_null_is_read_as_given`,
-  `::test_one_log_line_carries_the_counts_and_up_to_ten_examples`, `::test_the_order_is_shape_then_404_then_422_then_409`.
+  `::test_one_log_line_carries_counts_and_no_values`, `::test_the_order_is_shape_then_404_then_422_then_409`.
 
 ### A42. `clean.d{id}_current` follows the active version
 - **Decision.**

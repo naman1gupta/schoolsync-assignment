@@ -154,10 +154,10 @@ that switch on the status would need to handle a fifth value, so it is a contrac
 ## 12. Examples in a join check (proposal)
 
 **Today.** A join check answers with exactly the contract's eight keys. When it says `double_counts: true` or a low
-`match_rate`, the client can't see which values cause it. The service logs them on the `join checked` line: up to 10
-right values that repeat and are matched (each one a double count), and up to 10 left values that match nothing (A41).
-For GV marks to students that is `["000417"]`, the roll number entered twice in students (sections A and C,
-everything else identical).
+`match_rate`, the client can't see which values cause it. The `join checked` log line counts them (how many matched
+right values repeat, how many left values match nothing) but never lists them: they are student ids, personal data a
+log must not hold (A41). For GV marks to students the one repeated value is roll `000417`, entered twice in students
+(sections A and C, everything else identical).
 
 **Proposal.** Add an optional `examples` object to the join check's response:
 ```
