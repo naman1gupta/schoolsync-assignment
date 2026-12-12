@@ -1,0 +1,77 @@
+# API notes
+
+A running list of places where we would change or extend `openapi.yaml`. The contract is fixed for this assignment,
+so each item says what the service does today and what we propose instead.
+- **served:** an addition the service already offers. Nothing in the contract changes for existing clients.
+- **proposal:** an idea only. The service follows the contract as written.
+
+## 1. Activate should answer 202 with a job (proposal)
+
+**Today.** `POST .../versions/{version}/activate` can only answer 200 or 409, so the request has to block while the
+version builds. The service waits up to `ACTIVATION_TIMEOUT_S` (default 300). After that it answers a 503 problem
+asking the client to retry. The build keeps running in the background, and a retry switches once it's done
+(assumption A18).
+
+**Proposal.** Answer 202 with a `job_id`, as builds do, and report the outcome on the job: `succeeded` with the new
+`active_version`, or `refused` with the reasons a 409 gives today. Long builds then no longer hold an HTTP request
+open, and nothing needs a retry loop.
+
+## 2. Every failing value of a check (served, additive)
+
+**Today.** A check result has counts and at most 10 `sample_rows`. Brief rule 1 says every failing value must be
+recorded, and a `needs_review` suggestion may never be built, so `/rejected` can't be the only place to look.
+
+**Served.**
+```
+GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&limit=&cursor=
+200 {"suggestion_id": "...",
+     "items": [{"check": "type_cast", "column": "Date",
+                "source_file": "gv_attendance_term1.csv", "source_row": 3817, "value": "2026-06-16"}],
+     "next_cursor": "..." | null}
+```
+- **Order.** The order the checks appear in the result, then `source_file` (C collation), `source_row`, raw id.
+- **Filters.** `check` (one of the check names) and `column` (a source column name, matched exactly).
+- **Paging.** `limit` from 1 to 1000 (default 100); `cursor` is opaque, as for `/rejected`.
+- **Errors.** 404 for an unknown suggestion or another group's. 422 for a bad filter, limit or cursor.
+- **Lifetime.** The failures are stored when the suggestion is checked and replaced when an approval succeeds
+  (decision 15, assumption A1).
+
+## 3. Several formats per date column (proposal)
+
+**Today.** `format` is a single string. 125 Green Valley attendance marks are written `YYYY-MM-DD` instead of
+`DD/MM/YYYY`. They are real dates on real school days, and they get rejected.
+
+**Proposal.** Add `formats: [...]`: the first format that converts a value wins, and `format` stays as a one-item
+shorthand. Formats that read the same text differently (`DD/MM/YYYY` with `MM/DD/YYYY`) can't be combined (422), so
+the ambiguity check stays meaningful.
+
+## 4. Composite join keys (proposal)
+
+**Today.** A join side has one `column`. Green Valley students are unique only on Roll_No + Section, so a join from
+exam marks to students on `student_id` alone can only answer `unsafe`.
+
+**Proposal.** Accept `columns: [meaning, ...]` on each side: the same length on both sides, with the same types
+pair by pair. An empty part never matches.
+
+## 5. `duplicate_id` should point to the row that was kept (proposal)
+
+**Today.** A `duplicate_id` item has `column` and `value` set to null, so a person can't see which row won.
+
+**Proposal.** Add `kept: {source_file, source_row}` to `duplicate_id` items, and put the ID value (as JSON) in
+`value`.
+
+## 6. Extra members in problem bodies (served, additive)
+
+Every problem body carries `request_id`. Validation 422s carry `errors`, a list of `{path, message}` such as
+`{"path": "body.columns.0.type", "message": "..."}`. RFC 9457 allows extension members, and clients that only read
+`type`, `title`, `status` and `detail` are unaffected (assumption A22).
+
+## 7. `GET /healthz` (served, additive)
+
+No key needed. It answers 200 `{"status": "ok"}` when the database responds, otherwise a 503 problem. It sits
+outside `/v1/tenants`, so it reveals nothing about any tenant (assumption A27).
+
+## 8. `X-Request-ID` (served, additive)
+
+The service accepts it when it is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`, and generates one otherwise. It is
+always echoed in the response (assumption A23).

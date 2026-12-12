@@ -105,6 +105,28 @@ Neither file name exists in term 1, so term 1 plus term 2 is exactly what the lo
   `can_be_empty` true, the change is column_added, which needs no person.
 - Sunrise attendance, term 2 design (T4): ID = Admission No alone repeats in 89,280 of 90,000 rows (0.992).
 
+## 5. Surprises (for the PR)
+
+- **Row 418 is a real duplicate student.** Anika Patel (Roll_No `000417`) has the same date of birth and admission
+  date in rows 417 and 418, once in Section A and once in Section C. The fixture's fix (ID = Roll_No + Section)
+  passes `id_unique` and loads both rows, so the clean student list keeps the duplicate. Only the join check catches
+  it: her 10 marks match two students, so GV marks → students double-counts. An ID check can't tell a real
+  duplicate from two people; the ADR will say so.
+- **The 125 "bad" GV attendance dates are real dates in ISO format** (`2026-06-16`). Each is a single mark on a real
+  school day, with no `DD/MM/YYYY` twin. The exact-format rule drops 125 genuine attendance marks. They are visible
+  in `/rejected` and in the suggestion's stored failures, and `docs/api-notes.md` proposes several formats per date
+  column.
+- **45 of the 95 blank Sunrise Scores still have a Remark**, 12 of them `Excellent`. So a blank may not mean
+  "absent". The approval (Score can be empty) loads them as null, which a report must not read as 0.
+- **Sunrise exam dates are clearly day-first to a person.** Read that way, each exam runs over six consecutive days.
+  Read month-first, it would be one paper a month. The flag is correct, and approving is the right call.
+- **Otherwise the seed is spotless.** No missing keys (until term 2's `House`), no padding, no non-ASCII characters
+  or non-string values, and `(source_file, source_row)` never repeats. So the trimming, Unicode and duplicate-row
+  rules are exercised only by our own tests and the hidden tests' `zz_` rows. With no unusual whitespace in the
+  data, decision 2's trim set stays as it is.
+- **The database sorts with `en_US.UTF-8` by default**, so every ordering by file must say `COLLATE "C"`. After
+  term 2, `gv_new_admissions_nov.xlsx` sorts before `gv_students_2026.xlsx`.
+
 ## Appendix: queries
 
 Run with `psql "$DATABASE_URL" -X`. None of them writes to a permanent table.

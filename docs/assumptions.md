@@ -1,0 +1,300 @@
+# Assumptions
+
+Where the brief and `openapi.yaml` leave room, this file records the reading we chose, why, and the test that pins
+it. A1 to A20 keep the numbers of the readings proposed after the data recon (#1 to #20), as decided on 2026-12-12.
+A21 onwards came up while building. A test name is planned until the phase that writes it; `docs/traceability.md`
+tracks which tests exist.
+
+### A1. Every failing value is recorded when the checks run
+- **Decision.** A check result still carries counts and up to 10 `sample_rows`. Every failing value of every check is
+  also stored in `check_failures`: check index and name, column, `source_file`, `source_row`, raw id and value. They
+  are written with `COPY` in the transaction that saves the suggestion, and replaced when an approval succeeds.
+  An additive endpoint, `GET /v1/tenants/{tenant}/suggestions/{id}/failures`, pages through them. It filters on
+  `check` and `column` and uses keyset paging like `/rejected`. Builds still record every rejected value for
+  `/rejected`.
+- **Why.** Brief rule 1 says to record every value that failed, either way. A `needs_review` suggestion may never be
+  built, so recording only at build time would lose those values.
+- **Pinned by.** `tests/db/test_check_failures.py::test_every_failing_value_is_stored_with_the_suggestion`,
+  `tests/api/test_failures.py::test_failures_page_through_every_value_in_order`.
+
+### A2. Activation keeps both the column sums and every student's totals
+- **Decision.** Activation is refused (409) if any of these hold:
+  1. A row loaded by the active version is rejected by the new one.
+  2. Over rows loaded by both (matched on `source_file`, `source_row`), the sum of an integer or decimal column
+     present in both with the same meaning differs. This is the `openapi.yaml` rule.
+  3. Both versions have a `student_id` column, and over those same rows any student's total of such a column
+     changes. Each version groups by its own `student_id`, compared as text.
+
+  The 409 names the column and up to 10 students, with old and new totals.
+- **Why.** `openapi.yaml` gives rules 1 and 2. The brief asks that every student's total stay the same, which
+  rule 2 misses when changes cancel out (one student +5, another −5). Rule 3 uses only rows loaded by both, so
+  integer → decimal can still activate when the new version also loads rows the old one rejected (the half marks).
+- **Pinned by.** `tests/db/test_activation.py::test_refused_when_a_loaded_row_would_be_rejected`,
+  `::test_refused_when_a_numeric_total_changes`, `::test_refused_when_student_totals_change_but_the_sum_does_not`,
+  `::test_integer_to_decimal_keeps_totals_and_activates`.
+
+### A3. `id_unique` compares trimmed text; the build's `duplicate_id` compares typed values
+- **Decision.** Both work as the spec says, and the gap stays visible. The check treats `007` and `7` as different
+  IDs. A build that casts both to the integer 7 rejects the later row as `duplicate_id`.
+- **Why.** The spec defines both rules. Nothing in the seed hits the gap. `leading_zeros` already sends such a
+  design to a person.
+- **Pinned by.** `tests/unit/test_checks.py::test_id_unique_compares_trimmed_text`,
+  `tests/db/test_build.py::test_duplicate_id_compares_typed_values`.
+
+### A4. `leading_zeros` counts non-empty values
+- **Decision.** `checked` is the number of non-empty values. `failed` counts trimmed values matching
+  `^[+-]?0[0-9]`, whether or not they convert.
+- **Why.** Every other column check counts non-empty values. `0` and `0.5` are fine; `007` and `-01` are not.
+- **Pinned by.** `tests/unit/test_checks.py::test_leading_zeros_flags_000123_and_07_5_not_0_or_0_5`.
+
+### A5. `sample_rows` lists failures even when the check passes
+- **Decision.** It always lists up to 10 of the rows counted in `failed`, lowest first in (`source_file`,
+  `source_row`, raw id) order, passed or not.
+- **Why.** The 125 bad GV dates pass the 0.1% rule, but a person still needs to find them (brief rule 6, "which
+  rows").
+- **Pinned by.** `tests/unit/test_checks.py::test_sample_rows_are_the_ten_lowest_failing_rows`,
+  `::test_a_passing_check_still_lists_its_failures`.
+
+### A6. A day equal to the month counts as ambiguous
+- **Decision.** `05/05/2026` is valid both ways round, so `date_ambiguous` counts it as failed.
+- **Why.** That is the literal rule ("also a valid date with day and month swapped"), and the value says nothing
+  about the order. The check still fails only when every checked value is ambiguous.
+- **Pinned by.** `tests/unit/test_checks.py::test_day_equal_to_month_counts_as_ambiguous`.
+
+### A7. Casting edge cases
+- **Decision.** Every value is trimmed of exactly space, `\t`, `\n`, `\r`, `\f` and `\v` first. Digits are ASCII
+  `0-9` only.
+  - **integer:** `^[+-]?[0-9]+$`, and the value must fit a bigint; otherwise `cannot_convert`.
+  - **decimal:** `^[+-]?([0-9]+(\.[0-9]+)?|\.[0-9]+)$`. So `78.5`, `.5`, `+.5` and `100` are valid, while `5.`,
+    `1e3`, `1,000` and `.` are not, although PostgreSQL's own cast accepts `5.` and `1e3`. The value is stored as
+    `numeric`, never float. It must also fit `numeric`: at most 131,072 digits before the point (leading zeros
+    don't count) and 16,383 after. Longer values are `cannot_convert` in both Python and SQL, so nothing can raise
+    inside a build.
+  - **boolean:** as in `openapi.yaml`, case-insensitive.
+  - **date:** the format must match exactly: a 2-digit day and month and a 4-digit year, so `5/7/2026` fails
+    `DD/MM/YYYY`. `Mon` is the English `Jan` to `Dec` in any case: `05-JUL-2026` is valid, `05-July-2026` is not.
+    The value must be a real calendar date (no `31/02`, no `29/02` outside leap years, no year `0000`).
+- **Why.** `openapi.yaml` gives examples, not a grammar, so these are the strict readings. One rule table drives both
+  the Python regexes and the SQL expressions, so the two can't drift apart.
+- **Pinned by.** `tests/unit/test_casting.py` (an accept/reject table per type),
+  `tests/db/test_sqlcast.py::test_python_and_sql_casting_agree` (Hypothesis).
+
+### A8. A rename must leave every other field unchanged
+- **Decision.** `column_renamed` means exactly one column removed and one added, with the same meaning, type,
+  format, `can_be_empty`, `part_of_id` and `empty_values`. If any of those differ, the change is `other`. A rename is
+  not a removal, so renaming a required column needs no person. Renaming an ID column keeps the ID unchanged.
+- **Why.** `openapi.yaml` puts "any other change to a column's fields" under `other`. A rename that also changes a
+  field is two changes.
+- **Pinned by.** `tests/unit/test_versioning.py::test_change_type` (cases `rename_with_a_changed_field_is_other`,
+  `rename_of_a_required_column_needs_no_person`).
+
+### A9. What makes two designs the same, and how a version is shown
+- **Decision.**
+  - The design hash ignores column order and `confidence`.
+  - It fills defaults: `can_be_empty` false, `part_of_id` false, `empty_values` [].
+  - It compares `empty_values` as a set (sorted, duplicates dropped).
+  - It keeps `format` only on date columns.
+  - The version detail returns columns in the order of the suggestion that created the version, without
+    `confidence`, always with `empty_values` ([] by default), and with `format` only on date columns.
+- **Why.** `confidence` is the model's guess, not part of the design. Two suggestions that differ only in order,
+  defaults or confidence are the same design (brief rule 8).
+- **Pinned by.** `tests/unit/test_versioning.py::test_hash_ignores_confidence_column_order_and_defaults`,
+  `tests/api/test_versions.py::test_detail_lists_columns_in_suggestion_order_with_empty_values`.
+
+### A10. "Identical" means identical to the latest version
+- **Decision.** Only the latest version counts. Suggesting v1's design again after v2 makes v3.
+- **Why.** Versions are a history, and going back to an old design is a real change worth recording.
+- **Pinned by.** `tests/db/test_versions.py::test_reverting_to_an_older_design_makes_a_new_version`.
+
+### A11. `change_type` is reported for every decision
+- **Decision.** It is computed against the latest version for `approved`, `needs_review` and `rejected` alike.
+  It is null only when the design is identical to the latest version. The first version of a dataset never needs a
+  person because of its ID, since there is no earlier ID to change.
+- **Why.** A reviewer needs to see what would change before approving.
+- **Pinned by.** `tests/unit/test_versioning.py::test_first_version_never_needs_a_person_for_its_id`,
+  `tests/api/test_suggestions.py::test_needs_review_reports_its_change_type`.
+
+### A12. Approving a rejected suggestion, and what a blocked approval leaves
+- **Decision.** A `rejected` suggestion goes through the same approval path as `needs_review`: merge, re-check,
+  save or 409. A 409 changes nothing. The suggestion keeps its last result and its stored failures. The blocked
+  attempt is logged as one JSON line naming the failing checks.
+- **Why.** If raw rows with the missing column arrive later, the same approval can now pass. Re-checking is the
+  only honest answer.
+- **Pinned by.** `tests/api/test_approve.py::test_a_rejected_suggestion_goes_through_the_same_checks`,
+  `::test_a_blocked_approval_changes_nothing`.
+
+### A13. `limit` outside 1 to 1000 is a 422
+- **Decision.** It is a 422 problem, not silently clamped.
+- **Why.** A clamped page looks complete to a client that asked for more.
+- **Pinned by.** `tests/api/test_rows.py::test_limit_outside_1_to_1000_is_422`.
+
+### A14. 401, then 404, then 422, all decided before routing
+- **Decision.**
+  - A pure ASGI middleware (`app/api/tenancy.py`) handles every path under `/v1/tenants/`, before routing and
+    before the body is read.
+  - A missing, empty or unknown key is a 401.
+  - A key whose tenant is not the path's tenant is a 404. That covers another school group and a tenant that
+    doesn't exist, and the two 404s are identical apart from `request_id`.
+  - Only then does FastAPI validate (422).
+  - A dependency (`app/api/deps.py`) hands the resolved `TenantContext` to routes. It fails with a 500 if the
+    middleware didn't run or the path tenant differs.
+- **Why.** FastAPI parses and validates a JSON body before any dependency runs. So a dependency can't stop a
+  malformed body on another group's path from getting a 422 instead of a 404, and that 422 would answer a request
+  that should never get past tenancy.
+- **Pinned by.** `tests/api/test_tenancy.py::test_malformed_json_on_another_tenants_path_is_404`,
+  `::test_other_tenants_404_is_identical_to_an_unknown_tenants_404`, `::test_missing_key_is_401`,
+  `::test_unknown_key_is_401`.
+
+### A15. Order and content of `/rejected`
+- **Decision.**
+  - Items are ordered by `source_file` (C collation), `source_row`, raw id, then column (the source column name,
+    null first).
+  - `value` is the raw value as received, untrimmed, or null if the key is missing.
+  - `column` is null only for `duplicate_id`.
+- **Why.** `openapi.yaml` orders by file, row and column. The raw id breaks ties between repeated
+  (`source_file`, `source_row`) pairs. Showing the value as received is what lets a person fix the source.
+- **Pinned by.** `tests/api/test_rejected.py::test_items_are_ordered_and_carry_the_raw_value`.
+
+### A16. Not found, not built, bad cursor
+- **Decision.**
+  - A dataset with no raw rows and no saved versions, or an unknown version, is a 404.
+  - A version with no finished build is a 409 `not_built`.
+  - A cursor used with a different `version` parameter is a 422 `invalid_cursor`.
+- **Why.** A 404 means "nothing here". A 409 means "it exists, but do something first".
+- **Pinned by.** `tests/api/test_versions.py::test_unknown_dataset_is_404`,
+  `tests/api/test_rows.py::test_unbuilt_version_is_409_not_built`, `::test_cursor_for_another_version_is_422`.
+
+### A17. `match_rate` when no left row has a value
+- **Decision.** It is 0.0, so the decision is `unsafe`. `left_rows` and `right_rows` count all rows of each clean
+  table.
+- **Why.** A join that matches nothing is not safe, and 0/0 must not crash or read as 100%.
+- **Pinned by.** `tests/unit/test_joins.py::test_no_left_values_means_match_rate_zero_and_unsafe`.
+
+### A18. Activate blocks, reuses only a fresh build, and gives up with a 503
+- **Decision.**
+  - The request blocks and answers 200 or 409.
+  - It reuses a completed build of that version only if the build's saved raw fingerprint still matches: the count
+    and the maximum id of the dataset's raw rows. Otherwise it queues a rebuild and waits for it.
+  - After `ACTIVATION_TIMEOUT_S` (default 300), it answers a 503 problem asking the client to retry. The build keeps
+    running, and a retry switches once it is done.
+  - The switch happens only inside a request, under the per-dataset advisory lock, re-checking A2 against whatever
+    is active at that moment.
+  - Raw rows deleted since the active build don't block activation: they are absent, not rejected.
+  - An in-place `UPDATE` of `row_data` changes neither count nor maximum id, so it is not detected. The loader never
+    does this.
+- **Why.** `openapi.yaml` gives activate 200 and 409 only, with no job. The fingerprint stops a stale build from
+  going live. The timeout bounds the request. Switching only inside a request means nothing ever switches behind a
+  client's back. `docs/api-notes.md` proposes 202 with a job instead.
+- **Pinned by.** `tests/db/test_activation.py::test_a_stale_build_is_rebuilt_before_activating`,
+  `::test_timeout_answers_503_and_a_retry_switches`,
+  `tests/api/test_activation.py::test_activating_the_active_version_is_a_no_op`.
+
+### A19. Activations form a stack
+- **Decision.**
+  - Activate pushes; rollback pops. After v1 → v2 → v3, rolling back v3 gives v2, and rolling back v2 gives v1.
+  - Rolling back when nothing is below is a 409.
+  - Only the active version can be rolled back. Rolling back any other version is a 409.
+  - Rollback runs no totals check: it returns to a version that was accepted before.
+- **Why.** This matches the summary of `openapi.yaml` ("back from this active version to the one active before
+  it"), and each step can be undone in order.
+- **Pinned by.** `tests/api/test_activation.py::test_rollback_walks_back_down_the_stack`,
+  `::test_rollback_with_nothing_below_is_409`, `::test_rollback_of_a_version_that_is_not_active_is_409`.
+
+### A20. Unusual raw values and request bodies
+- **Decision.**
+  - A raw value that is a JSON number or boolean is read as its JSON text (`row_data ->> key`). JSON `null` counts
+    as missing.
+  - `empty_values` match the trimmed value exactly, case-sensitive.
+  - An ID column with `can_be_empty: true` is accepted, but an empty ID part still fails `id_not_empty`, and the
+    build still rejects that row.
+  - Extra fields in request bodies are ignored. A `confidence` outside 0 to 1 is a 422.
+- **Why.** Each is the narrowest reading of the contract. None of it occurs in the seed, so the hidden tests' `zz_`
+  rows are the only other source.
+- **Pinned by.** `tests/db/test_raw_reader.py::test_json_numbers_read_as_text_and_null_as_missing`,
+  `tests/unit/test_checks.py::test_empty_values_match_exactly_after_trimming`,
+  `tests/api/test_suggestions.py::test_extra_fields_are_ignored`, `::test_confidence_outside_0_to_1_is_422`.
+
+### A21. API keys and path matching
+- **Decision.**
+  - Keys come from `TENANTS_FILE` (default `seed/tenants.json`), read once at start-up and held as sha256 digests.
+  - A presented key is hashed and compared with `hmac.compare_digest` against every stored digest, with no early
+    exit. Two keys may map to one tenant (key rotation).
+  - The middleware compares the path's tenant segment exactly as the router will see it: percent-decoded and
+    case-sensitive.
+  - Every path under `/v1/tenants/` goes through it, including routes that don't exist. So another group's path
+    can't be probed for which routes exist.
+- **Why.** The key file never sits in memory in the clear. Timing doesn't reveal which key nearly matched.
+  Comparing the decoded segment means the tenant the middleware checked is the tenant the route receives.
+- **Pinned by.** `tests/unit/test_tenant_keys.py::test_every_stored_key_is_compared`,
+  `::test_an_empty_key_is_unknown`, `tests/api/test_tenancy.py::test_unknown_route_on_another_tenants_path_is_404`.
+
+### A22. Problem bodies
+- **Decision.**
+  - Every error is `application/problem+json` with `type` (`https://schoolsync.dev/problems/<code>`), `title`,
+    `status`, `detail` (what to do next) and `request_id`.
+  - Validation 422s add `errors`, a list of `{path, message}`. `path` is dotted, starting at the request part:
+    `body.columns.0.type`, `query.limit`.
+  - Approval 409s add `result`, as in the contract.
+  - Framework 404 and 405 use the codes `not_found` and `method_not_allowed`.
+  - Anything unexpected is a 500 `internal_error`, with no trace; the trace goes to the log.
+- **Why.** RFC 9457 allows extension members. With `request_id`, support can find the log line, and `errors`
+  tells a client which field to fix.
+- **Pinned by.** `tests/unit/test_problems.py`, `tests/api/test_errors.py::test_unknown_route_is_problem_json_404`,
+  `::test_wrong_method_is_problem_json_405`, `::test_validation_422_lists_field_paths`,
+  `::test_500_has_no_stack_trace`.
+
+### A23. Request IDs
+- **Decision.** An incoming `X-Request-ID` is used if it is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`.
+  Otherwise a new one is generated (32 hex characters). It is always echoed in the response header, in problem
+  bodies and in every log line of the request.
+- **Why.** The value is written to logs, and the length bound plus the narrow alphabet stop log injection and log
+  bloat.
+- **Pinned by.** `tests/unit/test_request_id.py`, `tests/api/test_logging.py::test_x_request_id_is_echoed`,
+  `::test_an_unsafe_x_request_id_is_replaced`.
+
+### A24. Settings: the environment wins over `.env`
+- **Decision.**
+  - Real environment variables win over `.env`, which wins over the defaults. `.env` is optional.
+  - The Makefile never includes `.env`: a Make `-include .env` would override variables the caller set. The app
+    reads `.env` through pydantic-settings, and the seed loader and scripts run through `scripts/dotenv_run.py`
+    (python-dotenv with `override=False`).
+  - Term 2 is loaded with `SEED_TERM=2`, not `TERM`: `TERM` is the terminal's own variable (`xterm-256color`).
+- **Why.** `DATABASE_URL=... make test` must mean what it says.
+- **Pinned by.** `tests/unit/test_config.py::test_environment_overrides_dotenv`,
+  `tests/unit/test_dotenv_run.py::test_the_environment_wins_over_dotenv`.
+
+### A25. `raw_records` belongs to the loader
+- **Decision.** The initial migration creates `raw_records` and its index with exactly the loader's DDL and index
+  name, all `IF NOT EXISTS`. So `make migrate` then `make seed` works, and so does `make seed` then
+  `make migrate`. Downgrade never drops `raw_records`: it holds the schools' data, not ours.
+- **Why.** The loader creates the table itself, and `raw_records`' shape is fixed.
+- **Pinned by.** `tests/db/test_migrations.py::test_migrate_then_load_seed`, `::test_load_seed_then_migrate`,
+  `::test_downgrade_keeps_raw_records`.
+
+### A26. Clean tables are data, not schema
+- **Decision.** The migration creates the schema `clean`, the registries and the safe date function. The
+  per-version tables (`clean.d{id}_v{n}`, `_rej`, and staging `_b{job}`) are data that builds create at run time.
+  Downgrade drops the schema `clean` with everything in it, since all of it can be rebuilt from `raw_records` and
+  the saved versions.
+- **Why.** Table names depend on dataset ids and version numbers that only exist at run time.
+- **Pinned by.** `tests/db/test_migrations.py::test_upgrade_downgrade_upgrade`.
+
+### A27. Start-up and health
+- **Decision.**
+  - `make run` (`python -m app`) and the app's lifespan both refuse to start if `alembic_version` is not the
+    migration head. The message names both revisions and says to run `make migrate`.
+  - `GET /healthz` needs no key. It runs `SELECT 1` and answers 200 `{"status": "ok"}`, or a 503 problem
+    `database_unavailable`.
+- **Why.** An API on an old schema fails later in confusing ways. A health check that skips the database would
+  report healthy while every request fails.
+- **Pinned by.** `tests/db/test_startup.py::test_refuses_to_start_on_an_unmigrated_database`,
+  `tests/api/test_health.py::test_healthz_needs_no_key_and_checks_the_database`.
+
+### A28. When a dataset exists for the versions list
+- **Decision.** `GET .../datasets/{dataset}/versions` is a 404 only when the tenant has neither raw rows nor saved
+  versions for the dataset. Otherwise it returns the list, oldest first, which may be empty. The dataset name is
+  passed to SQL as a parameter, never used as an identifier.
+- **Why.** `openapi.yaml` says a dataset exists when it has raw rows. Versions saved before the raw rows were
+  deleted are still history worth listing.
+- **Pinned by.** `tests/api/test_versions.py::test_unknown_dataset_is_404`,
+  `::test_a_dataset_with_raw_rows_but_no_versions_lists_nothing`.
