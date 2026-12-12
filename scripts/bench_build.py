@@ -8,8 +8,8 @@ until it ends. The build's own steps come from the job's timings (an internal co
 table also shows the end-to-end build time as a client sees it: that includes up to one worker poll (JOB_POLL_S,
 200 ms) and this script's own polling (50 ms).
 
-BASE_URL (default http://localhost:8000) is where the service runs, as for the public tests; DATABASE_URL (from the
-environment or .env) is the database it uses.
+BASE_URL is where the service runs and DATABASE_URL the database it uses, both read as the public tests read them:
+the environment first, then .env (BASE_URL defaults to http://localhost:8000).
 """
 
 from __future__ import annotations
@@ -21,12 +21,15 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Final
 
 import httpx
 import psycopg
 
 from app.config import ROOT, get_settings
+from scripts.dotenv_run import DOTENV, environment_with_dotenv
 
 TENANT: Final = "green_valley"
 DATASET: Final = "attendance"
@@ -87,9 +90,14 @@ def _run(http: httpx.Client, conn: psycopg.Connection, suggestion: dict[str, Any
     return {"check_s": check_s, "build_s": build_s, "job": job, "timings": timings}
 
 
+def service_url(environ: Mapping[str, str], dotenv_path: Path = DOTENV) -> str:
+    """BASE_URL as the public-test runner reads it: the environment first, then .env, then the default."""
+    return environment_with_dotenv(environ, dotenv_path).get("BASE_URL", "http://localhost:8000").rstrip("/")
+
+
 def main() -> int:
-    runs = int(os.environ.get("RUNS", "3"))
-    base_url = os.environ.get("BASE_URL", "http://localhost:8000").rstrip("/")
+    runs = int(environment_with_dotenv(os.environ).get("RUNS", "3"))
+    base_url = service_url(os.environ)
     suggestion = json.loads((ROOT / "suggestions" / "term_1" / f"{TENANT}_{DATASET}.json").read_text(encoding="utf-8"))
     suggestion = {"dataset": DATASET, "columns": suggestion["columns"]}
     http = httpx.Client(base_url=f"{base_url}/v1/tenants/{TENANT}", headers={"X-Api-Key": _api_key()}, timeout=300)
