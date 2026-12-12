@@ -35,7 +35,8 @@ def failing(results: dict[tuple[CN, str | None], CheckResult]) -> set[tuple[CN, 
 
 
 def gv_students() -> list[dict[str, str]]:
-    """Rows 415 to 419 of gv_students_2026.xlsx in miniature: Anika Patel is listed twice, in sections A and C."""
+    """Rows 415 to 419 of gv_students_2026.xlsx in miniature: one student, Anika Patel (roll 000417), is entered
+    twice, in sections A and C, with everything else identical."""
     people = [("000415", "A"), ("000416", "A"), ("000417", "A"), ("000417", "C"), ("000418", "C")]
     return [
         {
@@ -184,7 +185,8 @@ def test_std_typed_as_integer_fails_on_lkg_and_ukg() -> None:
 
 
 def test_joining_gv_marks_to_students_on_student_id_double_counts() -> None:
-    """Roll_No 000417 is two students rows, so every mark of 000417 matches twice."""
+    """Roll 000417 appears twice in students (sections A and C, everything else identical); its 10 marks belong to one
+    student, so joining on Roll_No would count each of them twice."""
     counts = JoinCounts(20_000, 2_001, False, False, left_values=20_000, matched=20_000, double_counts=True)
 
     result = judge(counts)

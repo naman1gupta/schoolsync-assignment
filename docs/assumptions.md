@@ -603,7 +603,8 @@ tracks which tests exist.
   - Values compare as their clean types: integers as numbers (`007` = `7`), decimals as numerics (`1.0` = `1.00`),
     text exactly as loaded (trimmed, case kept), dates and booleans as such. Empty values (NULL) never match.
   - Two columns of different types are a 422, integer against decimal included, as the contract says: comparing
-    them would need a cast the contract doesn't define.
+    them would need a cast the contract doesn't define. Confirmed with the reviewer; `docs/api-notes.md` section 13
+    proposes comparing integer and decimal by value.
   - A side without a `version`, or with `version: null` (left out, as in every optional field), reads the same
     default as `GET rows`. A version is a JSON Schema integer (A36). `JoinSide.dataset` has no pattern, so any
     string is accepted and an odd name is just an unknown dataset (404).

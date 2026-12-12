@@ -131,7 +131,8 @@ that switch on the status would need to handle a fifth value, so it is a contrac
 **Today.** A join check answers with exactly the contract's eight keys. When it says `double_counts: true` or a low
 `match_rate`, the client can't see which values cause it. The service logs them on the `join checked` line: up to 10
 right values that repeat and are matched (each one a double count), and up to 10 left values that match nothing (A41).
-For GV marks to students that is `["000417"]`, the roll number two students share.
+For GV marks to students that is `["000417"]`, the roll number entered twice in students (sections A and C,
+everything else identical).
 
 **Proposal.** Add an optional `examples` object to the join check's response:
 ```
@@ -143,4 +144,16 @@ For GV marks to students that is `["000417"]`, the roll number two students shar
 Values are shown as text, at most 10 of each, in value order. It turns "unsafe" into something a person can fix in
 the source. It is an addition, but a client comparing whole bodies would see it, so it is a contract change to agree
 on first.
+
+## 13. Join an integer column to a decimal column by value (proposal)
+
+**Today.** The contract says a join check is a 422 when the two columns' types differ, and we read that literally:
+an `integer` column against a `decimal` one is refused (`invalid_join`), even though `3` and `3.0` are the same
+number (A41). No seed join meets this: every join column there is a text `student_id`.
+
+**Proposal.** Treat integer and decimal as one numeric family for joins and compare them by value (`3 = 3.0`): both
+clean columns are exact (`bigint` and `numeric`), so PostgreSQL compares them without rounding. Every other pair of
+different types would still be a 422. It turns a 422 into a 200 for some requests, so it is a contract change to
+agree on first. Until then, a client can widen the integer column (a `type_widened` version needs no person) and join
+the two decimal columns.
 

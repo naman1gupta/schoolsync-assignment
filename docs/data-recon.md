@@ -22,7 +22,7 @@ to it (appendix).
 | Sunrise exam_marks, Exam_Date: date_ambiguous | fails | **8,640 of 8,640** ambiguous (max day 11) | Q4 |
 | Sunrise exam_marks, Score: not_empty | failed = 95 | **95** (`""`, key present) | Q8 |
 | Sunrise classes, Std as integer: type_cast | fails ("LKG") | **2 of 14** fail (`LKG`, `UKG`) = 0.143 | Q8 |
-| Join GV exam_marks → students on student_id | right_unique false, double_counts true, unsafe | right_unique **false**, double_counts **true** (the 10 marks of roll 000417 hit 2 students), match 1.0 | Q9 |
+| Join GV exam_marks → students on student_id | right_unique false, double_counts true, unsafe | right_unique **false**, double_counts **true** (the 10 marks of roll 000417 each hit both of its students rows), match 1.0 | Q9 |
 | Join Sunrise exam_marks → students | many_to_one, match 1.0, safe | left_unique false, right_unique **true**, match **1.0**, no double count | Q9 |
 | Term 2 GV exam_marks, Marks integer → decimal | type_widened, approved | **0 of 29,792** non-empty values fail; no leading zeros; 0 ID repeats | T2 |
 | Term 2 GV students + House | column_added | **0** ID repeats over 2,051 rows; House only in the 50 new rows | T3 |
@@ -105,19 +105,25 @@ Neither file name exists in term 1, so term 1 plus term 2 is exactly what the lo
   `can_be_empty` true, the change is column_added, which needs no person.
 - Sunrise attendance, term 2 design (T4): ID = Admission No alone repeats in 89,280 of 90,000 rows (0.992).
 
-## 5. Surprises (for the PR)
+## 5. Data observations (for the PR)
 
-- **Row 418 is a real duplicate student.** Anika Patel (Roll_No `000417`) has the same date of birth and admission
-  date in rows 417 and 418, once in Section A and once in Section C. The fixture's fix (ID = Roll_No + Section)
-  passes `id_unique` and loads both rows, so the clean student list keeps the duplicate. Only the join check catches
-  it: her 10 marks match two students, so GV marks → students double-counts. An ID check can't tell a real
-  duplicate from two people; the ADR will say so.
+Three things in the seed that a school should hear about. The service flags each and changes none: we never delete,
+merge or rewrite source rows.
+
+- **Roll 000417 is one student entered twice.** It appears twice in `gv_students_2026.xlsx` (rows 417 and 418:
+  sections A and C, everything else identical: Anika Patel, class 3, the same date of birth and admission date). Its
+  10 marks belong to one student (5 subjects x 2 exams, like everyone else; 15 after term 2), so joining marks to students on Roll_No
+  would count them twice. The kit's fix (Section in the ID) passes `id_unique` and loads both rows, so the duplicate
+  survives the build; the join check is what catches it. Which section is right is a question for the school.
+  Pinned by `tests/db/test_seed_joins.py::test_gv_marks_to_students_would_double_count`.
 - **The 125 "bad" GV attendance dates are real dates in ISO format** (`2026-06-16`). Each is a single mark on a real
-  school day, with no `DD/MM/YYYY` twin. The exact-format rule drops 125 genuine attendance marks. They are visible
-  in `/rejected` and in the suggestion's stored failures, and `docs/api-notes.md` proposes several formats per date
-  column.
-- **45 of the 95 blank Sunrise Scores still have a Remark**, 12 of them `Excellent`. So a blank may not mean
-  "absent". The approval (Score can be empty) loads them as null, which a report must not read as 0.
+  school day, with no `DD/MM/YYYY` twin. The exact-format rule sets aside 125 genuine attendance marks; they are
+  listed at `/rejected` and in the suggestion's stored failures, and `docs/api-notes.md` proposes several formats per
+  date column.
+- **95 Sunrise Scores are blank, and 45 of them still have a Remark** (12 of them `Excellent`). So a blank may not
+  mean "absent". The approval (Score can be empty) loads them as null, which a report must not read as 0.
+
+Other notes:
 - **Sunrise exam dates are clearly day-first to a person.** Read that way, each exam runs over six consecutive days.
   Read month-first, it would be one paper a month. The flag is correct, and approving is the right call.
 - **Otherwise the seed is spotless.** No missing keys (until term 2's `House`), no padding, no non-ASCII characters

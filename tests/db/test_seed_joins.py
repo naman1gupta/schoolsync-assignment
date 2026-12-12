@@ -1,7 +1,8 @@
 """Join checks on the real term 1 seed, built with the public kit's TERM1_FIXES: the brief's two join traps.
 
-- GV exam_marks to students on student_id: roll 000417 belongs to two students (students rows 417 and 418, in
-  different sections), so the right side repeats a value the marks match. Joining would count those marks twice.
+- GV exam_marks to students on student_id: roll 000417 appears twice in students (rows 417 and 418: sections A and C,
+  everything else identical). Its 10 marks belong to one student, so joining on Roll_No would count them twice. The
+  kit's fix (Section in the ID) loads both rows, so the duplicate survives the build; the join check catches it.
 - Sunrise exam_marks to students: many marks per student, every one finds its student, so it is safe.
 
 Each is also counted again in Python from the clean tables' values (tests/db/test_join_counts.py's oracle), so the
@@ -48,12 +49,19 @@ def test_gv_marks_to_students_would_double_count(seeded: Service) -> None:
 
     assert (result["right_unique"], result["double_counts"], result["decision"]) == (False, True, "unsafe")
     assert result["kind"] == "many_to_many"
-    assert stats.repeated_right_matched == ["000417"]  # the one roll number two students share
+    assert stats.repeated_right_matched == ["000417"]  # the one roll number entered twice
     rows = seeded.conn.execute(
-        "SELECT source_row FROM raw_records WHERE tenant_id = 'green_valley' AND dataset = 'students'"
-        " AND row_data ->> 'Roll_No' = '000417' ORDER BY source_row"
+        "SELECT source_row, row_data - 'Section', row_data ->> 'Section' FROM raw_records"
+        " WHERE tenant_id = 'green_valley' AND dataset = 'students' AND row_data ->> 'Roll_No' = '000417'"
+        " ORDER BY source_row"
     ).fetchall()
-    assert rows == [(417,), (418,)]
+    assert [(row[0], row[2]) for row in rows] == [(417, "A"), (418, "C")]
+    assert rows[0][1] == rows[1][1]  # one student entered twice: everything but Section is identical
+    marks = seeded.conn.execute(
+        "SELECT count(*) FROM raw_records WHERE tenant_id = 'green_valley' AND dataset = 'exam_marks'"
+        " AND row_data ->> 'Roll_No' = '000417'"
+    ).fetchone()
+    assert marks == (10,)  # like every single student: 5 subjects x 2 exams
 
 
 def test_sunrise_marks_to_students_is_safe(seeded: Service) -> None:

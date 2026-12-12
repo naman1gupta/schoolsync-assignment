@@ -96,9 +96,11 @@ def date_format(body: dict[str, Any], column: str) -> str:
 
 WHY: Final[dict[tuple[int, str, str], Why]] = {
     (1, "green_valley", "students"): lambda r, _body: (
-        f"Roll_No as an integer would turn 000417 into 417 for {failed(r, 'leading_zeros', 'Roll_No'):,} students "
-        f"and break joins; and Roll_No alone repeats ({failed(r, 'id_unique'):,} row: roll 000417 is two students), "
-        "so the ID needs Section."
+        f"Roll_No as an integer would turn 000417 into 417 in all {failed(r, 'leading_zeros', 'Roll_No'):,} rows "
+        f"and break joins. And Roll_No alone repeats ({failed(r, 'id_unique'):,} row): roll 000417 appears twice in "
+        "students (sections A and C, everything else identical). The kit's fix (Section in the ID) loads both rows, "
+        "so the duplicate survives the build, and the join check is what catches it. Which section is right is a "
+        "question for the school; we never delete or merge source rows."
     ),
     (1, "green_valley", "attendance"): lambda r, _body: (
         f"{failed(r, 'type_cast', 'Date'):,} of {checked(r, 'type_cast', 'Date'):,} dates don't parse: under the "
@@ -129,7 +131,8 @@ WHY: Final[dict[tuple[int, str, str], Why]] = {
     ),
     (2, "sunrise", "students"): lambda r, _body: (
         "DOB could not be empty, and dropping it loses data reports may rely on: column_removed of a required "
-        "column always waits for a person."
+        "column always waits for a person. Here the person approves it (the public test's own flow). Declining is "
+        "simply not approving: the suggestion stays needs_review and students stays at version 1."
     ),
     (2, "sunrise", "attendance"): lambda r, _body: (
         f"Without Att_Date in the ID, {failed(r, 'id_unique'):,} of {checked(r, 'id_unique'):,} attendance rows "
@@ -138,7 +141,10 @@ WHY: Final[dict[tuple[int, str, str], Why]] = {
     ),
 }
 JOIN_WHY: Final = {
-    "green_valley": "Joining marks to students on Roll_No alone would count roll 000417's marks twice: unsafe.",
+    "green_valley": (
+        "Roll 000417 appears twice in students (sections A and C, everything else identical); its 10 marks (15 after "
+        "term 2) belong to one student, so joining on Roll_No would count them twice: unsafe."
+    ),
     "sunrise": "Many marks per student, every one finds its student, and no student repeats: safe.",
 }
 
