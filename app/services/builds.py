@@ -28,7 +28,7 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Final
 
@@ -41,9 +41,9 @@ from app.api.body import parse_json
 from app.api.errors import Problem, not_found
 from app.api.schemas import BuildStarted, JobOut
 from app.config import Settings
-from app.db import builds, datasets, jobs, versions
+from app.db import activation, builds, datasets, jobs, versions
 from app.db.jobs import Claim
-from app.domain.design import is_dataset_name, json_integer
+from app.domain.design import Column, is_dataset_name, json_integer
 from app.logging import job_context
 
 logger = logging.getLogger("schoolsync.builds")
@@ -158,10 +158,15 @@ def _swap(
     claim: Claim,
     staging: builds.Tables,
     built: builds.Built,
+    columns: Sequence[Column],
     settings: Settings,
     timings: dict[str, float],
 ) -> None:
-    """Swap the staging tables in, retrying while the dataset or the live tables are busy."""
+    """Swap the staging tables in, retrying while the dataset or the live tables are busy.
+
+    If this version is the active one, clean.d{id}_current reads its live table, so the old table can't be dropped
+    while the view stands (and DROP ... CASCADE would silently remove the view). The view is dropped and created again
+    over the new table in the same transaction: SQL consumers see the old build, then the new one, never neither."""
     for attempt in range(1, settings.swap_retries + 1):
         try:
             with conn.transaction():
@@ -175,7 +180,12 @@ def _swap(
                         f"Superseded: job {live[1]} of this version finished first and is live, so readers already "
                         "see current data; this build's tables were discarded."
                     )
+                rebuilding_active = activation.active_version(conn, claim.tenant_id, claim.dataset_id) == claim.version
+                if rebuilding_active:
+                    activation.drop_view(conn, claim.dataset_id)
                 builds.swap(conn, staging, built)
+                if rebuilding_active:
+                    activation.create_view(conn, claim.dataset_id, claim.version, columns)
                 timings["swap_tries"] = attempt
                 jobs.succeed(
                     conn, claim, received=built.received, loaded=built.loaded, rejected=built.rejected, timings=timings
@@ -250,7 +260,7 @@ def _run_build(conn: psycopg.Connection, claim: Claim, settings: Settings, stopp
             raw_max_id,
         )
         with _step(timings, "swap"):
-            _swap(conn, claim, staging, built, settings, timings)
+            _swap(conn, claim, staging, built, columns, settings, timings)
         timings["total"] = round(time.perf_counter() - started, 4)
         conn.execute(
             "UPDATE jobs SET timings = %s WHERE job_id = %s AND attempts = %s",
