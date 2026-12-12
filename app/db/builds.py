@@ -143,10 +143,10 @@ def find_rejections(conn: psycopg.Connection, columns: Sequence[Column]) -> None
     items: list[sql.Composable] = []
     for i, column in enumerate(columns):
         must_have_value = not column.can_be_empty or column.part_of_id
-        reason = sql.SQL(
-            "CASE WHEN b.{failed} THEN 'cannot_convert' WHEN b.{empty} THEN 'empty_not_allowed' END"
+        reason = (
+            sql.SQL("CASE WHEN b.{failed} THEN 'cannot_convert' WHEN b.{empty} THEN 'empty_not_allowed' END")
             if must_have_value
-            else "CASE WHEN b.{failed} THEN 'cannot_convert' END"
+            else sql.SQL("CASE WHEN b.{failed} THEN 'cannot_convert' END")
         ).format(failed=sql.Identifier(f"failed_{i}"), empty=sql.Identifier(f"empty_{i}"))
         items.append(
             sql.SQL("({name}::text, b.{raw}, {reason})").format(
@@ -167,7 +167,9 @@ def find_rejections(conn: psycopg.Connection, columns: Sequence[Column]) -> None
     # Partitioning needs only equality. For text, equality under the database's (deterministic) collation is byte
     # equality, so COLLATE "C" gives the same groups and sorts several times faster than en_US.
     id_values = [
-        sql.SQL('b.{} COLLATE "C"' if c.type is ColumnType.TEXT else "b.{}").format(sql.Identifier(f"value_{i}"))
+        (sql.SQL('b.{} COLLATE "C"') if c.type is ColumnType.TEXT else sql.SQL("b.{}")).format(
+            sql.Identifier(f"value_{i}")
+        )
         for i, c in enumerate(columns)
         if c.part_of_id
     ]
