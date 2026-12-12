@@ -18,7 +18,7 @@ from fastapi import FastAPI
 
 from app.api.errors import install_error_handlers
 from app.api.request_context import RequestContextMiddleware
-from app.api.routes import health, versions
+from app.api.routes import contract, health, versions
 from app.api.tenancy import TenancyMiddleware, TenantKeys
 from app.config import Settings, get_settings
 from app.db.migrations import ensure_schema_current
@@ -45,11 +45,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.pool.close()
             logger.info("stopped")
 
-    # openapi.yaml is the contract; FastAPI's generated schema and docs pages would be a second, different one.
+    # openapi.yaml is the contract; FastAPI's generated schema would be a second, different one. The contract itself
+    # is served at /openapi.yaml, with Swagger UI on it at /docs (app/api/routes/contract.py).
     app = FastAPI(title="SchoolSync", lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
     app.state.settings = settings
     install_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(contract.router)
     app.include_router(versions.router)
     # The middleware added last runs first.
     app.add_middleware(TenancyMiddleware, keys=keys)

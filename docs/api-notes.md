@@ -76,8 +76,11 @@ outside `/v1/tenants`, so it reveals nothing about any tenant (assumption A27).
 The service accepts it when it is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`, and generates one otherwise. It is
 always echoed in the response (assumption A23).
 
-## 9. No generated OpenAPI document or docs pages (served)
+## 9. The contract is served as written (served, additive)
 
-FastAPI would serve its own `/openapi.json`, `/docs` and `/redoc`, generated from the code. They are switched off
-(`app/main.py`): `openapi.yaml` is the contract, and a second, generated one that differs in small ways would
-mislead clients. Turning them on is one line if the team wants them for local exploration.
+- `GET /openapi.yaml` returns `openapi.yaml` byte for byte (`application/yaml`).
+- `GET /docs` is Swagger UI reading `/openapi.yaml`. Its script and styles load from a CDN in the reader's browser;
+  the service itself makes no outbound request.
+- Neither needs a key; both sit outside `/v1`.
+- FastAPI's generated `/openapi.json` and `/redoc` stay off (`app/main.py`). A second contract, derived from the
+  code, would differ from `openapi.yaml` in small ways and mislead clients.
