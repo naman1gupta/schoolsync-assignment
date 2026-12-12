@@ -67,9 +67,8 @@ def stack(conn: psycopg.Connection, tenant_id: str, dataset_id: int, depth: int 
     return [Entry(int(row[0]), int(row[1])) for row in rows]
 
 
-def push(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int, *, base: bool = False) -> None:
-    """Make `version` active: the pointer moves and the stack grows. Under the dataset lock, with the view. `base`:
-    the version readers saw by default, recorded by the first activation (A19), not activated by a request."""
+def push(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int) -> None:
+    """Make `version` active: the pointer moves and the stack grows. Under the dataset lock, with the view."""
     conn.execute(
         """
         INSERT INTO active_versions (tenant_id, dataset_id, version) VALUES (%s, %s, %s)
@@ -78,8 +77,8 @@ def push(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int
         (tenant_id, dataset_id, version),
     )
     conn.execute(
-        "INSERT INTO activation_log (tenant_id, dataset_id, version, base) VALUES (%s, %s, %s, %s)",
-        (tenant_id, dataset_id, version, base),
+        "INSERT INTO activation_log (tenant_id, dataset_id, version) VALUES (%s, %s, %s)",
+        (tenant_id, dataset_id, version),
     )
 
 

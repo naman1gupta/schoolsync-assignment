@@ -196,7 +196,7 @@ table matches the registry, that every problem raised in `app/` uses a registere
 | `activation_loses_rows` | 409 | Activation would lose rows | Keep the active version, or change the new version so the rows in rows load; then activate again. |
 | `build_failed` | 409 | Build failed | Read the job's error, fix its cause, then activate again: it starts a new build. |
 | `not_active` | 409 | Version is not active | Only the active version can be rolled back. Roll back the version that is active. |
-| `nothing_to_roll_back` | 409 | Nothing to roll back to | Readers saw no other version before this one: activate another version instead. |
+| `nothing_to_roll_back` | 409 | Nothing to roll back to | No version was active before this one: activate another version instead. |
 | `body_too_large` | 413 | Request body too large | Send a smaller body. |
 | `invalid_approval` | 422 | Invalid approval | Fix the fields listed in errors and approve again. |
 | `invalid_cursor` | 422 | Invalid cursor | Send the next_cursor of the previous page unchanged, or leave cursor out to start from the first page. |
@@ -212,18 +212,28 @@ table matches the registry, that every problem raised in `app/` uses a registere
 Starlette ever does, the client gets a problem with the framework's status under this one code (never a code made up
 from the status phrase), and the framework's own detail is not echoed.
 
-## 15. The first activation compares against what readers saw (served; closes a gap)
+## 15. The first activation has nothing to compare (proposal)
 
-**The gap.** The contract compares the new version with "the currently active version". Before the first activation
-there is none, yet readers do see something: `/rows` and `/joins/check` read the highest built version while nothing
-is active. Read literally, the first activation would move readers with no check (from version 2 to a version 1 that
-drops rows they could read a moment ago), and a rollback of it would have nothing to return to.
+**The gap.** The contract compares the new version with "the currently active version" and rolls back to "the one
+active before it". Before the first activation neither exists, yet readers do see something: `/rows` and
+`/joins/check` read the highest built version while nothing is active. So:
+- The first activation is never refused. With versions 1 and 2 built and readers on version 2, activating a version 1
+  that rejects rows version 2 loads is a 200, and those rows vanish from every read.
+- It can't be rolled back: rollback of the first activation is a 409 `nothing_to_roll_back`, though readers saw
+  another version just before it.
+- While it builds, the new version's own build makes it the highest built version, so readers can get it before it
+  is activated.
 
-**What the service does.** It compares against the version readers see: the active one or, when nothing is active,
-the default. The first activation records that version as the base of the stack (`activation_log.base`), pinning it
-before it builds, so the new version's own build can't move readers before it is checked. Rolling back the first
-activation then makes the base active explicitly (assumptions A18, A19). The contract's wording covers this if
-"currently active" means "what readers currently get"; we suggest saying so.
+**What the service does.** What the contract says (assumptions A2, A18, A19): with nothing active, the first
+activation builds if needed and switches with no comparison; rolling it back is a 409.
+
+**Proposal.** Compare against what readers see: the active version or, when nothing is active, the default (the
+highest built version), and treat that version as the base of the activation stack. The first activation would make
+the base active under the dataset lock before it builds (so its own build can't move readers), compare against it,
+and rolling the first activation back would return to it. Contract wording: activation compares with "the version
+readers currently get"; rollback returns to "the version readers got before". The change is small (a flag marking
+the base in the activation log, and that pin before the build): an earlier revision of this service did exactly
+this, and went back to the contract's rule because the contract is fixed for this assignment.
 
 ## 16. `clean.d{id}_current`: the active version for SQL consumers (served, additive)
 

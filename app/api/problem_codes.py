@@ -93,7 +93,7 @@ _CODES = (
         "nothing_to_roll_back",
         409,
         "Nothing to roll back to",
-        "Readers saw no other version before this one: activate another version instead.",
+        "No version was active before this one: activate another version instead.",
     ),
     ProblemCode(
         "body_too_large",

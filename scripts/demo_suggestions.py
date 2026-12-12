@@ -16,13 +16,13 @@ Term 2: it loads the term 2 seed and sends the four term 2 suggestions. Those th
 it are approved; Sunrise attendance, whose ID without Att_Date repeats, is refused as written and approved with
 Att_Date back in the ID. Then it builds every resulting version and runs the joins again.
 
-Bonus, on green_valley. In term 2, exam_marks v2 (Marks integer -> decimal) is activated instead of built: readers saw
-term 1's v1, so activate builds v2, compares it with v1 (equal totals over the rows both load), records v1 as the base
-and switches. After term 2: a version that swaps the meanings of Marks and Max_Marks (approved by a person as
-`other`) is refused, naming both sums; rolling back the first activation returns readers to v1; rolling back v1 is
-refused (nothing below the base). Then attendance with Date as text is activated against the date version readers saw
-(it loses nothing: all 250,000 rows load), and activating the date version again is refused, listing 10 of the 125
-rows it would drop.
+Bonus, on green_valley. In term 1, exam_marks v1 is activated once built: nothing was active, so nothing is compared
+(the contract's rule). In term 2, exam_marks v2 (Marks integer -> decimal) is activated instead of built: activate
+builds v2, compares it with the active v1 (equal totals over the rows both load) and switches. After term 2: a version
+that swaps the meanings of Marks and Max_Marks (approved by a person as `other`) is refused, naming both sums;
+rolling back v2 returns readers to v1; rolling back v1 is refused (no version was active before it). Then attendance
+with Date as text is activated first (nothing active, nothing compared), and activating the date version after it is
+refused, listing 10 of the 125 rows it would drop.
 
 Every trap gets one line on why it matters. The run is written to docs/demo-output.md: one table per term, the joins,
 the bonus, and the timings.
@@ -406,6 +406,8 @@ def term(run: Run, apis: dict[str, Api], number: int, stems: list[str]) -> None:
                 f"  {story.tenant} / {story.dataset} v{story.version}: {job['rows_received']:,} received = "
                 f"{job['rows_loaded']:,} loaded + {job['rows_rejected']:,} rejected ({story.build_s:.2f} s)"
             )
+            if (number, story.tenant, story.dataset) == ACTIVATED_IN_TERM_1:
+                activate_term_1(run, apis[story.tenant], story)
     print(f"\n=== Term {number}: join checks ===")
     with run.timed(f"term {number}: joins"):
         for tenant, left, right in JOINS:
@@ -429,6 +431,7 @@ def term(run: Run, apis: dict[str, Api], number: int, stems: list[str]) -> None:
 # -- bonus: activate and roll back ------------------------------------------------------------------------------
 
 BONUS_TENANT: Final = "green_valley"
+ACTIVATED_IN_TERM_1: Final = (1, BONUS_TENANT, "exam_marks")
 ACTIVATED_IN_TERM_2: Final = (2, BONUS_TENANT, "exam_marks")
 
 
@@ -468,10 +471,26 @@ def exact_sum(rows: dict[tuple[str, int], dict[str, Any]], keys: set[tuple[str, 
     return sum((Decimal(str(rows[k][meaning])) for k in keys if rows[k][meaning] is not None), Decimal(0))
 
 
+def activate_term_1(run: Run, gv: Api, story: Story) -> None:
+    """Term 1's exam_marks version, just built, is activated: the first activation, so nothing is compared."""
+    if story.version is None:
+        raise RunnerError(f"{BONUS_TENANT} {story.dataset} has no term 1 version")
+    body, seconds = gv.act(story.dataset, story.version, "activate", 200)
+    print(f"  {BONUS_TENANT} / {story.dataset} v{story.version}: activated ({seconds:.2f} s)")
+    run.bonus.append(
+        (
+            f"term 1: activate v{story.version} (just built)",
+            f"200, active_version {body['active_version']} in {seconds:.1f} s",
+            f"v{gv.readers_see(story.dataset)}",
+            "The first activation: nothing was active, so nothing is compared (the contract's rule; api-notes "
+            f"section 15). Readers already saw v{story.version}, the only build; now it is the active version.",
+        )
+    )
+
+
 def activate_term_2(run: Run, gv: Api, story: Story) -> None:
-    """Term 2's exam_marks version goes live by activation instead of a build: readers saw term 1's v1, so activate
-    builds v2, compares it with v1, records v1 as the base and switches (the flow a client runs at the start of a
-    term)."""
+    """Term 2's exam_marks version goes live by activation instead of a build: activate builds v2, compares it with
+    the active v1 and switches (the flow a client runs at the start of a term)."""
     dataset, v2 = story.dataset, story.version
     v1 = version_of(run, 1, dataset)
     if v2 is None:
@@ -481,7 +500,7 @@ def activate_term_2(run: Run, gv: Api, story: Story) -> None:
     _, counts = build_record(run.url, dataset, v2)
     story.build = f"{counts} (built by activate)"
     print(
-        f"  {BONUS_TENANT} / {dataset} v{v2}: activated instead of built (readers saw v{before}): {counts} "
+        f"  {BONUS_TENANT} / {dataset} v{v2}: activated instead of built (v{before} was active): {counts} "
         f"received / loaded / rejected ({story.build_s:.2f} s)"
     )
     old, new = gv.rows(dataset, v1), gv.rows(dataset, v2)
@@ -495,10 +514,10 @@ def activate_term_2(run: Run, gv: Api, story: Story) -> None:
             f"term 2: activate v{v2} (Marks integer -> decimal, type_widened; approved, not built)",
             f"200, active_version {body['active_version']} in {story.build_s:.1f} s",
             f"v{gv.readers_see(dataset)}",
-            f"First activation: readers saw v{before} (term 1's build), so v{v2} was built on the way ({counts} "
-            f"received / loaded / rejected), compared with it, and v{before} was recorded as the base. No row v{v1} "
-            f"loads is lost ({len(old.keys() - new.keys())} rejected by v{v2}). Over the {len(both):,} rows both load: "
-            f"{sums}. The {len(new.keys() - old.keys()):,} term 2 rows only v{v2} loads are not compared.",
+            f"v{v2} was built on the way ({counts} received / loaded / rejected) and compared with the active "
+            f"v{before} (term 1's build). No row v{v1} loads is lost ({len(old.keys() - new.keys())} rejected by "
+            f"v{v2}). Over the {len(both):,} rows both load: {sums}. The {len(new.keys() - old.keys()):,} term 2 "
+            f"rows only v{v2} loads are not compared.",
         )
     )
 
@@ -506,7 +525,7 @@ def activate_term_2(run: Run, gv: Api, story: Story) -> None:
 def bonus_exam_marks(run: Run, gv: Api) -> None:
     dataset = "exam_marks"
     v1, v2 = version_of(run, 1, dataset), version_of(run, 2, dataset)
-    print(f"\n{BONUS_TENANT} / {dataset}: v{v2} is active since term 2, with v{v1} as its base")
+    print(f"\n{BONUS_TENANT} / {dataset}: v{v1} was activated in term 1, v{v2} over it in term 2")
     for step, answer, readers, why in run.bonus:
         print(f"  {step}: {answer}; readers then saw {readers}\n    {why}")
 
@@ -539,11 +558,11 @@ def bonus_exam_marks(run: Run, gv: Api) -> None:
     body, _ = gv.act(dataset, v2, "rollback", 200)
     say(
         run,
-        f"roll back v{v2} (the first activation)",
+        f"roll back v{v2}",
         f"200, active_version {body['active_version']}",
         gv.readers_see(dataset),
-        f"Readers return to v{v1}, the version they saw before the first activation (its base). v{v2} stays "
-        f"built and is the highest version, but v{v1} is now active explicitly, so readers don't drift to v{v2}.",
+        f"Readers return to v{v1}, the version active before v{v2}, with no comparison: it was accepted before. "
+        f"v{v2} stays built and is the highest version, but v{v1} is active, so readers don't drift to v{v2}.",
     )
     problem, _ = gv.act(dataset, v1, "rollback", 409)
     say(
@@ -574,9 +593,9 @@ def bonus_attendance(run: Run, gv: Api, url: str) -> None:
         f"activate v{text} (Date as text)",
         f"200, active_version {body['active_version']} in {seconds:.1f} s",
         gv.readers_see(dataset),
-        f"First activation of {dataset}: readers saw v{before} (Date as a date: {dated_counts}), recorded as the "
-        f"base. v{text} was built on the way ({counts} received / loaded / rejected) and compared with it: as text, "
-        "every Date loads, so no row is lost.",
+        f"The first activation of {dataset}: nothing was active, so nothing is compared (readers saw v{before} by "
+        f"default, Date as a date: {dated_counts}). v{text} was built on the way ({counts} received / loaded / "
+        "rejected); as text, every Date loads.",
     )
 
     problem, _ = gv.act(dataset, dated, "activate", 409)
@@ -586,8 +605,8 @@ def bonus_attendance(run: Run, gv: Api, url: str) -> None:
         f"activate v{dated} (Date as a date, DD/MM/YYYY; build {dated_counts})",
         f"409 {code}",
         gv.readers_see(dataset),
-        f"v{dated} would drop {problem['rows_lost']:,} rows v{text} loads; the problem "
-        f"lists {len(problem['rows'])} of them.",
+        f"Compared with the active v{text}: v{dated} would drop {problem['rows_lost']:,} rows v{text} loads; the "
+        f"problem lists {len(problem['rows'])} of them.",
     )
     run.evidence.append(f"**activate v{dated} of {dataset}, refused ({code}).** Detail: {problem['detail']}")
     for row in problem["rows"]:
@@ -659,10 +678,11 @@ def write_report(run: Run, path: Path) -> None:
     out += ["", *[f"- **{tenant}.** {why}" for tenant, why in JOIN_WHY.items()]]
     out += [
         "",
-        f"## Bonus: activate and roll back ({BONUS_TENANT}, after term 2)",
+        f"## Bonus: activate and roll back ({BONUS_TENANT})",
         "",
-        "Readers that name no version read the active one (the highest built one while nothing is active). The",
-        "build runs before the switch, outside the dataset lock; the switch is one short transaction.",
+        "Readers that name no version read the active one (the highest built one while nothing is active). A new",
+        "version is compared with the active one; the first activation has nothing to compare. The build runs",
+        "before the switch, outside the dataset lock; the switch is one short transaction.",
         "",
         "| Step | Answer | Readers then see | Why |",
         "| --- | --- | --- | --- |",

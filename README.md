@@ -349,6 +349,8 @@ Activation switches what readers get, all at once, and rollback switches it back
 - **Over HTTP:** `GET .../datasets/{dataset}/rows` with no `version` reads the active version (or, before any
   activation, the highest built one). A cursor pins the version it started with, so a paged read never mixes
   versions, even across a switch.
+- **The first activation** compares nothing, because nothing is active yet, and can't be rolled back: that is the
+  contract's rule ([`docs/api-notes.md` section 15](docs/api-notes.md) proposes a safer one).
 - **Over SQL:** the view `clean.d{id}_current` shows the active version, with the same fields as `/rows`. It exists
   from the dataset's first activation on.
   Find `{id}` with `SELECT dataset_id FROM datasets WHERE tenant_id = 'green_valley' AND name = 'exam_marks'`.

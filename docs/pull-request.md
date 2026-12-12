@@ -68,7 +68,7 @@ The main choices, and what was decided against: [`docs/adr/0001-schema-registry-
 - **The queue is PostgreSQL**: jobs claimed with `FOR UPDATE SKIP LOCKED`, heartbeats, re-claims fenced by the
   attempt number. A build swaps its tables in one short transaction, so readers always see a complete build.
 - **Activation is a pointer, a stack and a view.** The new version is built and compared outside the lock, against
-  the version readers see; the switch is one short transaction that confirms nothing changed meanwhile.
+  the active version; the switch is one short transaction that confirms nothing changed meanwhile.
 
 ## Assumptions where the brief was unclear
 
@@ -88,9 +88,9 @@ All 42, each pinned by a test: [`docs/assumptions.md`](assumptions.md). The ten 
 7. **Approving a rejected suggestion re-checks it** (A12); a blocked approval changes nothing.
 8. **401, then 404, then 422, decided before routing** (A14); approve is the documented 404, 409, 422 exception.
 9. **A build reads the raw rows as they are when it runs** (A40), and saves their fingerprint for activation.
-10. **Activation compares against the version readers see** (A2, A18, A19): column sums (the contract's gate) and
-    every student's totals; it blocks up to `ACTIVATION_TIMEOUT_S`, then answers 503 with `Retry-After`; rollback
-    pops a stack, and the first activation's base is what readers saw before it.
+10. **Activation compares against the active version** (A2, A18, A19): column sums (the contract's gate) and every
+    student's totals; it blocks up to `ACTIVATION_TIMEOUT_S`, then answers 503 with `Retry-After`; rollback pops a
+    stack. With nothing active, the first activation compares nothing and can't be rolled back, as the contract says.
 
 ## What I think is wrong in the API
 
@@ -102,8 +102,9 @@ From [`docs/api-notes.md`](api-notes.md):
   add `review_reasons` (section 10).
 - **One date format per column** rejects real dates written another way (the 125 ISO dates): allow `formats`
   (section 3).
-- **Joins take one column**, so GV students, unique only on Roll_No + Section, can never join safely: allow composite
-  keys (section 4).
+- **The first activation has nothing to compare.** With nothing active, readers get the highest built version, yet
+  the first activation is compared with nothing, so it is never refused, and it can't be rolled back (409): compare
+  with what readers see and treat that version as the base (section 15).
 
 ## Data observations
 
@@ -128,9 +129,9 @@ From [`docs/data-recon.md`](data-recon.md) section 5. The service flags each and
 
 ## What I'm unsure about
 
-- **How the hidden tests use activation.** If one builds version 2 before activating it, readers already see v2 (the
-  highest built), so nothing is compared and no base is recorded, and rolling back that first activation is a 409.
-  That follows the rule as decided, but a test could expect a return to v1.
+- **The first activation.** With nothing active, the contract's check has nothing to compare, so the first
+  activation is never refused, and it can't be rolled back (409). I followed the contract; api-notes section 15
+  proposes comparing with what readers see.
 - **The extra 409 for per-student totals and the 503 on a slow activation** go beyond the contract's gate and status
   codes. Both protect readers, but a strict reading of `openapi.yaml` might not expect them.
 - **Strict casting** (A7): `5.` and `1e3` are not decimals here, although PostgreSQL accepts them.

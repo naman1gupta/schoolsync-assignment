@@ -105,9 +105,8 @@ Each built version is two tables, three indexes and their TOAST tables: 9 catalo
 activated dataset (counted in `pg_class`). 50 groups x 4 datasets x 10 built versions a year is 4,000 tables and
 18,000 relations, and about 150 GB at 10x if nothing is dropped. PostgreSQL copes with that catalog, but backups,
 autovacuum and the disk don't need it. The rule:
-- **Keep** the active version, the versions a rollback could return to (the top 3 entries of the activation stack,
-  the base included), the highest built version (what readers see when nothing is active) and anything built in the
-  last 7 days.
+- **Keep** the active version, the versions a rollback could return to (the top 3 entries of the activation
+  stack), the highest built version (what readers see when nothing is active) and anything built in the last 7 days.
 - **Drop the rest nightly**, `_rej` tables first, each under the dataset's lock like a swap. A dropped version reads
   as 409 `not_built` and can be built again at any time: its design is immutable and `raw_records` is kept.
 That leaves about 4 built versions per dataset: 800 versions, 1,600 tables, about 60 GB at 10x.

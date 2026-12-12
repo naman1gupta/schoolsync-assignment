@@ -1,22 +1,20 @@
-"""Activate and roll back (the bonus: decision 12, A2, A18, A19).
+"""Activate and roll back (the bonus: ADR decision 7, A2, A18, A19).
 
-"The version readers see" is the active version or, when nothing is active, the default (the highest built version).
+The contract compares a new version with "the currently active version". With nothing active there is nothing to
+compare, so the first activation of a dataset is never refused (docs/api-notes.md section 15 proposes more).
 
 activate(version), until ACTIVATION_TIMEOUT_S runs out (then a 503 that asks for a retry):
 1. A no-op 200 if the version is already active.
-2. The first activation of a dataset, when readers see another version, first pins that version: under the dataset
-   lock it becomes active, as the base of the stack (`base` in activation_log). Readers see no difference, and no
-   build can move them while this activation builds and checks; rolling back the first activation returns to it.
-   If readers see nothing (nothing built), or already see this version, there is no base and nothing to compare.
-3. A fresh build: a completed build whose raw fingerprint (count and max id of the dataset's raw rows) still matches.
+2. A fresh build: a completed build whose raw fingerprint (count and max id of the dataset's raw rows) still matches.
    Otherwise wait for the version's queued or running build, or queue one; if that build fails, 409 build_failed.
-4. Outside the dataset lock: compare the candidate's build with the active version's live build (A2).
-5. Under the dataset lock, in one short transaction: confirm that what readers see and both builds are still the ones
-   compared, then switch (the pointer, the stack and the view). If anything changed, go back to 1.
+3. Outside the dataset lock: compare the candidate's build with the active version's live build (A2), if one is
+   active. A refusal changes nothing.
+4. Under the dataset lock, in one short transaction: confirm that the active version and both builds are still the
+   ones compared, then switch (the pointer, the stack and the view). If anything changed, go back to 1.
 
-rollback(version): under the lock, 409 not_active unless `version` is active, 409 nothing_to_roll_back unless an
-entry (an activation, or the base) lies below it; otherwise pop it, and the one below is active again (no comparison:
-readers saw it before, A19).
+rollback(version): under the lock, 409 not_active unless `version` is active, 409 nothing_to_roll_back unless a
+version was active before it; otherwise pop it, and the one below is active again (no comparison: it was active
+before, A19).
 
 Every switch also recreates clean.d{id}_current, so SQL consumers move with the API's readers.
 """
@@ -38,7 +36,7 @@ from psycopg_pool import ConnectionPool
 from app.api.errors import Problem, not_found
 from app.api.schemas import ActiveVersion
 from app.config import Settings
-from app.db import activation, clean, datasets, jobs, versions
+from app.db import activation, datasets, jobs, versions
 from app.db.activation import BuildRecord, LostRow, Totals
 from app.db.builds import live_tables
 from app.db.jobs import Job
@@ -92,13 +90,8 @@ def activate(pool: ConnectionPool, tenant: str, dataset: str, version: int, sett
     while True:
         with pool.connection() as conn:
             active = activation.active_version(conn, tenant, target.dataset_id)
-            seen = active if active is not None else clean.default_version(conn, tenant, target.dataset_id)
         if active == target.version:
             return ActiveVersion(dataset=dataset, active_version=active)
-        if active is None and seen is not None and seen != target.version:
-            _pin(pool, tenant, target, seen, deadline, settings)
-            _in_time(deadline)
-            continue  # now an ordinary activation, against the pinned version
         candidate = _fresh_build(pool, tenant, target, deadline, settings)
         compared = _compare(pool, tenant, target, active, candidate)
         if _switch(pool, tenant, target, compared, deadline, settings):
@@ -177,34 +170,11 @@ def _timeout(why: str, job_id: uuid.UUID | None) -> Problem:
     )
 
 
-def _pin(pool: ConnectionPool, tenant: str, target: _Target, seen: int, deadline: float, settings: Settings) -> None:
-    """The first activation: make the version readers see by default active, as the stack's base, unless something
-    changed meanwhile (the caller looks again either way). It stays if the activation is then refused or times out:
-    readers keep what they saw, where unpinning would hand them the highest built version, maybe the refused one."""
-
-    def pin(conn: psycopg.Connection) -> None:
-        if activation.active_version(conn, tenant, target.dataset_id) is not None:
-            return
-        if clean.default_version(conn, tenant, target.dataset_id) != seen:
-            return
-        saved = versions.get(conn, tenant, target.dataset_id, seen)
-        if saved is None:  # schema_versions is append-only
-            raise RuntimeError("a saved version disappeared")
-        activation.push(conn, tenant, target.dataset_id, seen, base=True)
-        activation.replace_view(conn, target.dataset_id, seen, saved.columns)
-        logger.info(
-            "first activation: the version readers see is the base",
-            extra={"fields": {"dataset": target.dataset, "version": target.version, "base": seen}},
-        )
-
-    _under_lock(pool, target, deadline, settings, pin)
-
-
 def _compare(
     pool: ConnectionPool, tenant: str, target: _Target, active: int | None, candidate: BuildRecord
 ) -> _Compared:
     """A2, outside the lock: 409 if a row the active version loads would be rejected, or a total would change. With
-    nothing active, readers saw nothing or already see this version (else it was pinned): nothing to compare."""
+    nothing active, the contract has nothing to compare."""
     if active is None:
         return _Compared(None, None, candidate)
     active_tables = live_tables(target.dataset_id, active)
@@ -313,12 +283,9 @@ def _switch(
     def switch(conn: psycopg.Connection) -> bool:
         if activation.active_version(conn, tenant, target.dataset_id) != compared.active:
             return False
-        if compared.active is None:
-            # Readers saw nothing, or this version: once it is built, it must be what they see by default. Another
-            # version built meanwhile would be what they see instead, and has to be pinned and compared.
-            if clean.default_version(conn, tenant, target.dataset_id) != target.version:
-                return False
-        elif compared.active_build != activation.build_of(conn, tenant, target.dataset_id, compared.active):
+        if compared.active is not None and compared.active_build != activation.build_of(
+            conn, tenant, target.dataset_id, compared.active
+        ):
             return False
         if compared.candidate_build != activation.build_of(conn, tenant, target.dataset_id, target.version):
             return False
@@ -375,8 +342,8 @@ def rollback(pool: ConnectionPool, tenant: str, dataset: str, version: int, sett
         if len(entries) < 2:
             raise Problem(
                 "nothing_to_roll_back",
-                f"Nothing was active or seen by readers before version {target.version} of dataset {dataset!r}, so "
-                "there is nothing to roll back to. Activate another version instead.",
+                f"No version of dataset {dataset!r} was active before version {target.version}, so there is nothing "
+                "to roll back to. Activate another version instead.",
             )
         top, below = entries
         saved = versions.get(conn, tenant, target.dataset_id, below.version)

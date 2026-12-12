@@ -179,30 +179,33 @@ def test_rollback_walks_back_down_the_stack(client: TestClient, three: tuple[str
 
 
 def test_rollback_with_nothing_below_is_409(client: TestClient, make_dataset: Callable[..., str]) -> None:
-    """The first activation found nothing built: readers saw nothing before it, so there is no base below it."""
+    """No version was active before the first activation, so it has nothing below it."""
     dataset = make_dataset(raw(20))
     v1 = save_version(client, dataset, [ROLL, MARKS])
     ok(act(client, dataset, v1))  # builds it
 
     body = problem(act(client, dataset, v1, "rollback"), 409, "nothing_to_roll_back")
 
-    assert f"Nothing was active or seen by readers before version {v1}" in body["detail"]
+    assert f"No version of dataset {dataset!r} was active before version {v1}" in body["detail"]
     assert read(client, dataset).json()["version"] == v1
 
 
-def test_rolling_back_the_first_activation_returns_to_what_readers_saw(
-    client: TestClient, three: tuple[str, list[int]]
+def test_a_first_activation_is_never_refused_and_cannot_be_rolled_back(
+    client: TestClient, make_dataset: Callable[..., str]
 ) -> None:
-    """Nothing active and three versions built: readers see version 3. Activating version 1 records version 3 as the
-    base, so rolling version 1 back returns readers to version 3, and version 3 has nothing below it."""
-    dataset, (v1, _, v3) = three
-    assert read(client, dataset).json()["version"] == v3
-    ok(act(client, dataset, v1))
+    """Versions 1 and 2 built, nothing active: readers see version 2, which loads row 7. Version 1 rejects row 7, but
+    the contract compares only with an active version, so activating version 1 is a 200. Nothing was active before
+    it, so rolling it back is a 409, and readers stay on version 1."""
+    dataset = make_dataset(raw(1_000, bad=frozenset({7})))
+    v1, v2 = built(client, dataset, [ROLL, MARKS], [ROLL, col("Marks", "marks")])
+    assert read(client, dataset).json()["version"] == v2
 
-    assert ok(act(client, dataset, v1, "rollback")) == v3
+    assert ok(act(client, dataset, v1)) == v1
+    problem(act(client, dataset, v1, "rollback"), 409, "nothing_to_roll_back")
 
-    assert read(client, dataset).json()["version"] == v3
-    problem(act(client, dataset, v3, "rollback"), 409, "nothing_to_roll_back")
+    page = read(client, dataset, limit=10).json()
+    assert page["version"] == v1
+    assert [row["source_row"] for row in page["rows"]] == [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
 
 
 def test_rollback_of_a_version_that_is_not_active_is_409(client: TestClient, three: tuple[str, list[int]]) -> None:
@@ -234,11 +237,13 @@ class Page:
 def test_a_term_2_version_activates_and_rolls_back_to_term_1_with_readers_throughout(
     client: TestClient, make_dataset: Callable[..., str], api_db: str
 ) -> None:
-    """Version 1 built in term 1; version 2 approved in term 2 but not built. Activating version 2 builds it, checks
-    it against version 1 and switches; rolling it back returns readers to version 1. Two readers page /rows the whole
-    time: no errors, no mixed scans, version 1 until the switch, version 2 until the rollback, then version 1."""
+    """Version 1 built and activated in term 1; version 2 approved in term 2 but not built. Activating version 2
+    builds it, checks it against version 1 and switches; rolling it back returns readers to version 1, which has
+    nothing below it. Two readers page /rows the whole time: no errors, no mixed scans, version 1 until the switch,
+    version 2 until the rollback, then version 1."""
     dataset = make_dataset(raw(1_000))
     (v1,) = built(client, dataset, [ROLL, MARKS])
+    assert ok(act(client, dataset, v1)) == v1
     v2 = save_version(client, dataset, [ROLL, MARKS, MAX])
     keys = {v1: {"source_file", "source_row", "student_id", "marks"}}
     keys[v2] = keys[v1] | {"max_marks"}
@@ -289,7 +294,7 @@ def test_a_term_2_version_activates_and_rolls_back_to_term_1_with_readers_throug
     with psycopg.connect(api_db) as conn:
         row = conn.execute(
             "SELECT extract(epoch FROM l.activated_at) FROM activation_log l JOIN datasets d USING (dataset_id)"
-            " WHERE d.tenant_id = %s AND d.name = %s AND l.version = %s AND NOT l.base",
+            " WHERE d.tenant_id = %s AND d.name = %s AND l.version = %s",
             (GV, dataset, v2),
         ).fetchone()
     assert row is not None

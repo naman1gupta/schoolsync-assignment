@@ -99,15 +99,6 @@ def view(service: Service, dataset: str = DS) -> tuple[list[str], int]:
     return names, int(counted[0])
 
 
-def base(service: Service, dataset: str = DS) -> int | None:
-    """The version recorded as the stack's base by the first activation, if it is still on the stack."""
-    row = service.conn.execute(
-        "SELECT version FROM activation_log WHERE dataset_id = %s AND base AND rolled_back_at IS NULL",
-        (dataset_id(service, dataset),),
-    ).fetchone()
-    return None if row is None else int(row[0])
-
-
 def built(service: Service, *designs: list[dict[str, Any]], dataset: str = DS) -> list[int]:
     """Save each design as a version and build it here; returns the versions."""
     saved = [service.save_version(dataset, design) for design in designs]
@@ -118,7 +109,7 @@ def built(service: Service, *designs: list[dict[str, Any]], dataset: str = DS) -
 
 def live_then(service: Service, first: list[dict[str, Any]], *later: list[dict[str, Any]]) -> list[int]:
     """The school year: the first version built and activated (term 1), then later versions saved and built (term 2).
-    Readers see the first throughout; it is the only one built when it is activated, so there is no base."""
+    Readers see the first throughout: it is active."""
     (v1,) = built(service, first)
     assert activate(service, v1) == v1
     return [v1, *built(service, *later)]
@@ -211,88 +202,60 @@ def test_integer_to_decimal_keeps_totals_and_activates(service: Service) -> None
     assert len(list(service.all_rows(DS))) == ROWS
 
 
-# -- the first activation: compared with what readers see -------------------------------------------------------
+# -- the first activation, and refusals: A19 ----------------------------------------------------------------------
 
 
-def test_a_first_activation_that_loses_rows_against_the_default_version_is_409(service: Service) -> None:
-    """Nothing is active, so readers see the highest built version: 2, which loads row 7. Version 1 rejects row 7, so
-    activating it is refused. Version 2 stays what readers see, now pinned as the base (A19)."""
+def test_a_first_activation_compares_nothing_and_is_never_refused(service: Service) -> None:
+    """Versions 1 and 2 are built and nothing is active, so readers see version 2 (the highest built), which loads
+    row 7. Version 1 rejects row 7, but the contract compares only with an active version: activating version 1
+    switches readers to it."""
     service.add_rows(DS, raw({7: {"Marks": "AB"}}))
     v1, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("text")])
     assert service.rows_page(DS)["version"] == v2
 
-    problem = refused(service, v1)
+    assert activate(service, v1) == v1
 
-    assert (problem.code, problem.extra["active_version"], problem.extra["rows_lost"]) == (
-        "activation_loses_rows",
-        v2,
-        1,
-    )
-    assert (active(service), base(service), stack(service)) == (v2, v2, [v2])
-    assert service.rows_page(DS)["version"] == v2
-
-
-def test_rolling_back_a_first_activation_returns_to_the_version_readers_saw(
-    fast: Service, started: Callable[..., Worker]
-) -> None:
-    """Term 1's version 1 is built, term 2's version 2 only approved: readers see version 1. Activating version 2
-    builds it, compares it with version 1 and records version 1 as the base, so rolling back returns to it. Below the
-    base there is nothing."""
-    fast.add_rows(DS, raw({9: {"Marks": "12.5"}}))
-    (v1,) = built(fast, [ROLL, marks("integer")])
-    v2 = fast.save_version(DS, [ROLL, marks("decimal")])
-    started(fast)
-
-    assert activate(fast, v2) == v2
-    assert (stack(fast), base(fast)) == ([v1, v2], v1)
-
-    assert rollback(fast, v2) == v1
-    assert fast.rows_page(DS)["version"] == v1  # explicitly: version 2, the highest built, is not the default
-    assert active(fast) == v1
-    with pytest.raises(Problem) as caught:
-        rollback(fast, v1)
-    assert caught.value.code == "nothing_to_roll_back"
-
-
-def test_readers_stay_on_what_they_saw_while_a_first_activation_builds(service: Service) -> None:
-    """The first activation pins what readers see before it builds: when its build finishes (here after a 503),
-    version 2 is the highest built version, yet readers stay on version 1 until the retry checks and switches."""
-    service.add_rows(DS, raw())
-    (v1,) = built(service, [ROLL, marks("integer")])
-    v2 = service.save_version(DS, [ROLL, marks("integer"), MAX])
-
-    assert refused(service, v2, activation_timeout_s=0.2).code == "activation_timeout"
-    service.run_next()  # the build finishes, with no activation waiting for it
-
-    assert (active(service), base(service)) == (v1, v1)
+    assert (active(service), stack(service)) == (v1, [v1])
     assert service.rows_page(DS)["version"] == v1
+    assert view(service) == (["source_file", "source_row", "student_id", "marks"], ROWS - 1)
+
+
+def test_rolling_back_a_first_activation_is_409(service: Service) -> None:
+    """No version was active before the first activation, so there is nothing to roll back to, and nothing changes."""
+    service.add_rows(DS, raw())
+    _, v2 = built(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
     assert activate(service, v2) == v2
-    assert stack(service) == [v1, v2]
 
-
-def test_a_first_activation_when_nothing_is_built_records_no_base(
-    fast: Service, started: Callable[..., Worker]
-) -> None:
-    fast.add_rows(DS, raw())
-    v1 = fast.save_version(DS, [ROLL, marks("integer")])
-    started(fast)
-
-    assert activate(fast, v1) == v1
-
-    assert (stack(fast), base(fast)) == ([v1], None)
     with pytest.raises(Problem) as caught:
-        rollback(fast, v1)
-    assert caught.value.code == "nothing_to_roll_back"
+        rollback(service, v2)
+
+    assert (caught.value.status, caught.value.code) == (409, "nothing_to_roll_back")
+    assert f"No version of dataset 'marks' was active before version {v2}" in caught.value.detail
+    assert (active(service), stack(service)) == (v2, [v2])
 
 
-def test_activating_the_version_readers_already_see_compares_nothing_and_records_no_base(service: Service) -> None:
-    """Version 2 is the highest built, so readers see it; activating it only makes that explicit."""
-    service.add_rows(DS, raw({7: {"Marks": "AB"}}))
-    _, v2 = built(service, [ROLL, marks("text")], [ROLL, marks("integer")])
+REFUSALS = {
+    "activation_loses_rows": (raw({7: {"Marks": "AB"}}), [ROLL, marks("text")], [ROLL, marks("integer")]),
+    "activation_changes_totals": (
+        raw(),
+        [ROLL, marks("integer"), MAX],
+        [ROLL, marks("integer", "Marks", "max_marks"), marks("integer", "Max", "marks")],
+    ),
+}
 
-    assert activate(service, v2) == v2  # version 1 would show row 7, which version 2 rejects: never compared
 
-    assert (stack(service), base(service)) == ([v2], None)
+@pytest.mark.parametrize("code", sorted(REFUSALS))
+def test_a_refused_activation_changes_nothing(service: Service, code: str) -> None:
+    """Whatever the refusal, the pointer, the stack, the view and what readers get are as they were before it."""
+    rows, first, later = REFUSALS[code]
+    service.add_rows(DS, rows)
+    v1, v2 = live_then(service, first, later)
+    before = (active(service), stack(service), view(service), service.rows_page(DS)["version"])
+
+    assert refused(service, v2).code == code
+
+    assert (active(service), stack(service), view(service), service.rows_page(DS)["version"]) == before
+    assert before[:2] == (v1, [v1])
 
 
 # -- row identity -------------------------------------------------------------------------------------------------
