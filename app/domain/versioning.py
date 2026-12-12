@@ -111,9 +111,9 @@ def _id_label(names: Sequence[str]) -> str:
 
 
 def _renamed(old: Column, new: Column) -> bool:
-    """A8: "column_renamed means exactly one column removed and one added, with the same meaning, type, format,
-    can_be_empty, part_of_id and empty_values"."""
-    return replace(old, source_name=new.source_name) == new
+    """openapi.yaml: "column_renamed: exactly one column removed and one added, with the same meaning and type" (A8).
+    Its other fields may differ; the summary names them, and an ID change still needs a person."""
+    return old.meaning is new.meaning and old.type is new.type
 
 
 def _widened(old: Column, new: Column) -> bool:
@@ -126,7 +126,7 @@ def diff(previous: Sequence[Column] | None, new: Sequence[Column]) -> Change:
 
     - first_version: no earlier version. It needs no person: there is no earlier ID to change (A11).
     - column_added: only new columns. column_removed: only columns removed.
-    - column_renamed: exactly one column removed and one added, alike in every other field (A8).
+    - column_renamed: exactly one column removed and one added, with the same meaning and type (A8).
     - type_widened: the same columns; the only changes are integer to decimal.
     - other: anything else, including any other change to a column's fields.
 
@@ -158,6 +158,8 @@ def diff(previous: Sequence[Column] | None, new: Sequence[Column]) -> Change:
     parts = []
     if change_type is ChangeType.COLUMN_RENAMED and rename is not None:
         parts.append(f"Renames {rename[0]} to {rename[1]}.")
+        also = _field_changes(replace(before[rename[0]], source_name=rename[1]), after[rename[1]])
+        parts += [f"Changes {rename[1]}: {'; '.join(also)}."] if also else []
         removed = []  # a rename is not a removal (A8)
         old_ids = [rename[1] if name == rename[0] else name for name in _ids(before)]
     else:
@@ -171,6 +173,6 @@ def diff(previous: Sequence[Column] | None, new: Sequence[Column]) -> Change:
     if change_type is ChangeType.OTHER:
         reasons.append("the change is not one of the kinds that can be approved without a person (other)")
     reasons += [f"it removes {name}, which could not be empty" for name in removed if not before[name].can_be_empty]
-    if set(old_ids) != set(new_ids):
-        reasons.append(f"the ID changes from {_id_label(old_ids)} to {_id_label(new_ids)}")
+    if set(old_ids) != set(new_ids):  # compared under the new name of a renamed column, shown under the old one
+        reasons.append(f"the ID changes from {_id_label(_ids(before))} to {_id_label(new_ids)}")
     return Change(change_type, bool(reasons), tuple(reasons), " ".join(parts))

@@ -128,10 +128,45 @@ CHANGES = [
     ("a required column renamed", V1, (ROLL, renamed(NAME, "Student"), MARKS, DOB), ChangeType.COLUMN_RENAMED, False),
     ("an ID column renamed", V1, (renamed(ROLL, "Adm_No"), NAME, MARKS, DOB), ChangeType.COLUMN_RENAMED, False),
     (
-        "a rename that also changes a field",
+        "a rename that also changes its type",
         V1,
         (ROLL, NAME, replace(MARKS, source_name="Score", type=DEC), DOB),
         ChangeType.OTHER,
+        True,
+    ),
+    (
+        "a rename that also changes empty_values",
+        V1,
+        (ROLL, NAME, replace(MARKS, source_name="Score", empty_values=()), DOB),
+        ChangeType.COLUMN_RENAMED,
+        False,
+    ),
+    (
+        "a rename that also changes can_be_empty",
+        V1,
+        (ROLL, replace(NAME, source_name="Student", can_be_empty=True), MARKS, DOB),
+        ChangeType.COLUMN_RENAMED,
+        False,
+    ),
+    (
+        "a date renamed with a new format",
+        V1,
+        (ROLL, NAME, MARKS, replace(DOB, source_name="Birth_Date", format="DD/MM/YYYY")),
+        ChangeType.COLUMN_RENAMED,
+        False,
+    ),
+    (
+        "a renamed column that leaves the ID",
+        V1,
+        (replace(ROLL, source_name="Adm_No", part_of_id=False), NAME, MARKS, DOB),
+        ChangeType.COLUMN_RENAMED,
+        True,
+    ),
+    (
+        "a renamed column that joins the ID",
+        V1,
+        (ROLL, replace(NAME, source_name="Student", part_of_id=True), MARKS, DOB),
+        ChangeType.COLUMN_RENAMED,
         True,
     ),
     (
@@ -208,6 +243,19 @@ def test_a_renamed_id_column_keeps_the_id() -> None:
     change = diff(V1, (renamed(ROLL, "Adm_No"), NAME, MARKS, DOB))
 
     assert change == Change(ChangeType.COLUMN_RENAMED, False, (), "Renames Roll_No to Adm_No.")
+
+
+def test_a_rename_names_the_other_fields_it_changes_and_an_id_change_needs_a_person() -> None:
+    """A8: a rename keeps its meaning and type; anything else it changes is in the summary, and taking the column out
+    of the ID still changes the ID set."""
+    change = diff(V1, (replace(ROLL, source_name="Adm_No", part_of_id=False), NAME, MARKS, DOB))
+
+    assert change == Change(
+        ChangeType.COLUMN_RENAMED,
+        True,
+        ("the ID changes from Roll_No to no ID",),
+        "Renames Roll_No to Adm_No. Changes Adm_No: part_of_id from true to false.",
+    )
 
 
 def test_a_summary_lists_each_field_that_changed() -> None:

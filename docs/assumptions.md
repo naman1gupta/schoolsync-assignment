@@ -119,14 +119,21 @@ A21 onwards came up while building. Every test named here exists: `tests/unit/te
   `tests/unit/test_domain_matches_contract.py` (formats and boolean words read from `openapi.yaml`),
   `tests/db/test_sqlcast.py::test_python_and_sql_casting_agree` (Hypothesis).
 
-### A8. A rename must leave every other field unchanged
-- **Decision.** `column_renamed` means exactly one column removed and one added, with the same meaning, type,
-  format, `can_be_empty`, `part_of_id` and `empty_values`. If any of those differ, the change is `other`. A rename is
-  not a removal, so renaming a required column needs no person. Renaming an ID column keeps the ID unchanged.
-- **Why.** `openapi.yaml` puts "any other change to a column's fields" under `other`. A rename that also changes a
-  field is two changes.
-- **Pinned by.** `tests/unit/test_versioning.py::test_change_type` (cases `a rename that also changes a field`,
-  `a required column renamed`, `an ID column renamed`), `::test_a_renamed_id_column_keeps_the_id`.
+### A8. A rename keeps its meaning and type; its other fields may change
+- **Decision.** `column_renamed` means exactly one column removed and one added, with the same meaning and type, as
+  `openapi.yaml` says. Its other fields (`format`, `can_be_empty`, `part_of_id`, `empty_values`) may differ, and the
+  version's `changes` names each one. A different meaning or type makes the change `other`.
+  - A rename is not a removal, so renaming a required column needs no person.
+  - Renaming an ID column keeps the ID unchanged. A rename that takes the column out of the ID, or puts it in, changes
+    the set of ID columns, so it still needs a person ("the ID changes from Roll_No to no ID").
+- **Why.** The contract defines `column_renamed` by meaning and type only. Its catch-all ("any other change to a
+  column's fields" is `other`) covers columns kept under the same name; reading it into renames would turn a rename
+  with a new `empty_values` into `other` and send it to a person for no reason the contract gives.
+- **Pinned by.** `tests/unit/test_versioning.py::test_change_type` (cases `a rename that also changes its type`,
+  `a rename that also changes empty_values`, `a rename that also changes can_be_empty`,
+  `a date renamed with a new format`, `a renamed column that leaves the ID`, `a renamed column that joins the ID`,
+  `a required column renamed`, `an ID column renamed`), `::test_a_renamed_id_column_keeps_the_id`,
+  `::test_a_rename_names_the_other_fields_it_changes_and_an_id_change_needs_a_person`.
 
 ### A9. What makes two designs the same, and how a version is shown
 - **Decision.**

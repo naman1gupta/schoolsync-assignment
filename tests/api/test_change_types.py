@@ -49,7 +49,7 @@ def first(client: TestClient, make_dataset: Callable[..., str]) -> str:
 APPROVED_AT_ONCE = {
     "column_added": [CODE, MARKS, HOUSE, col("Remarks", "remarks", empty=True)],
     "column_removed": [CODE, MARKS],  # House could be empty, so removing it needs no person
-    "column_renamed": [CODE, MARKS, col("Room", "house", empty=True)],  # House -> Room, alike in every other field
+    "column_renamed": [CODE, MARKS, col("Room", "house", empty=True)],  # House -> Room: same meaning and type
     "type_widened": [CODE, col("Marks", "marks", "decimal", empty=True), HOUSE],
 }
 
