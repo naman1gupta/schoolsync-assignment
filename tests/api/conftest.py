@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -55,7 +56,7 @@ def api_db() -> str:
 
 @pytest.fixture(scope="session")
 def app(api_db: str) -> FastAPI:
-    return create_app(Settings(_env_file=None, database_url=api_db, log_level="INFO"))
+    return create_app(Settings(_env_file=None, database_url=api_db, log_level="INFO", job_poll_s=0.02))
 
 
 @pytest.fixture(scope="session")
@@ -171,3 +172,55 @@ def check(result: dict[str, Any], name: str, column: str | None = None) -> dict[
 
 def failing(result: dict[str, Any]) -> set[tuple[str, str | None]]:
     return {(c["check"], c["column"]) for c in result["checks"] if not c["passed"]}
+
+
+# -- versions and builds ----------------------------------------------------------------------------------------
+
+
+def save_version(
+    client: TestClient,
+    dataset: str,
+    columns: list[dict[str, Any]],
+    tenant: str = GV,
+    overrides: list[dict[str, Any]] | None = None,
+) -> int:
+    """Suggest, approve if a person is needed, and return the saved version."""
+    result = suggest(client, dataset, columns, tenant)
+    if result["decision"] != "approved":
+        response = approve(client, result["suggestion_id"], overrides or [], tenant)
+        assert response.status_code == 200, response.text
+        result = response.json()
+    assert result["decision"] == "approved", result
+    version: int = result["version"]
+    return version
+
+
+def start_build(client: TestClient, dataset: str, version: object, tenant: str = GV) -> Any:
+    return client.post(
+        f"/v1/tenants/{tenant}/datasets/{dataset}/builds", json={"version": version}, headers=key_headers(tenant)
+    )
+
+
+def wait_for_job(client: TestClient, job_id: str, tenant: str = GV, timeout_s: float = 30) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        response = client.get(f"/v1/tenants/{tenant}/jobs/{job_id}", headers=key_headers(tenant))
+        assert response.status_code == 200, response.text
+        job: dict[str, Any] = response.json()
+        if job["status"] in ("succeeded", "failed"):
+            return job
+        assert time.monotonic() < deadline, f"job {job_id} still {job['status']}"
+        time.sleep(0.02)
+
+
+def build(client: TestClient, dataset: str, version: int, tenant: str = GV) -> dict[str, Any]:
+    """Start a build, wait for the worker to finish it, and return the job."""
+    response = start_build(client, dataset, version, tenant)
+    assert response.status_code == 202, response.text
+    return wait_for_job(client, response.json()["job_id"], tenant)
+
+
+def read(client: TestClient, dataset: str, what: str = "rows", tenant: str = GV, **query: Any) -> Any:
+    """GET .../rows or .../rejected with these query parameters (None values left out)."""
+    params = {name: value for name, value in query.items() if value is not None}
+    return client.get(f"/v1/tenants/{tenant}/datasets/{dataset}/{what}", params=params, headers=key_headers(tenant))
