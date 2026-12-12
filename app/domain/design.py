@@ -158,7 +158,19 @@ def _label(source_name: str | None, index: int) -> str:
 _E = TypeVar("_E", bound=StrEnum)
 
 
-class _Fields:
+def json_integer(value: object) -> int | None:
+    """`value` as an int if JSON Schema calls it an integer: 3 or 3.0, but not 3.5, "3" or true (A36). Python's bool
+    is an int, so it is refused by name."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+class Fields:
     """Reads the fields of one JSON object, recording an error for every field that is missing or of the wrong type.
 
     Each reader returns the value, or None when the field is absent (not required) or broken (an error recorded).
@@ -239,6 +251,15 @@ class _Fields:
             return None
         return tuple(value)
 
+    def integer(self, key: str, *, required: bool = False) -> int | None:
+        value = self._get(key, required)
+        if value is None:
+            return None
+        whole = json_integer(value)
+        if whole is None:
+            self.error(ErrorKind.WRONG_TYPE, key, f"{key} must be an integer.")
+        return whole
+
     def confidence(self, key: str) -> float | None:
         value = self._get(key, required=False)
         if value is None:
@@ -259,7 +280,7 @@ def _parse_column(raw: object, index: int, errors: list[DesignError]) -> Column 
         errors.append(DesignError(ErrorKind.WRONG_TYPE, path, f"columns[{index}] must be an object."))
         return None
     before = len(errors)
-    fields = _Fields(raw, path, errors, _label(None, index))
+    fields = Fields(raw, path, errors, _label(None, index))
     source_name = fields.text("source_name", required=True)
     if source_name is not None:
         if 1 <= len(source_name) <= SOURCE_NAME_MAX_LENGTH:
@@ -375,7 +396,7 @@ def parse_suggestion(body: object, path_tenant: str) -> Suggestion:
     if not isinstance(body, dict):
         raise InvalidDesign([DesignError(ErrorKind.WRONG_TYPE, (), "The body must be a JSON object.")])
     errors: list[DesignError] = []
-    fields = _Fields(body, (), errors)
+    fields = Fields(body, (), errors)
     tenant_id = fields.text("tenant_id")
     if tenant_id is not None and tenant_id != path_tenant:
         fields.error(ErrorKind.TENANT_MISMATCH, "tenant_id", "tenant_id must be the tenant in the path, or left out.")
@@ -403,7 +424,7 @@ def _parse_override(raw: object, index: int, errors: list[DesignError]) -> Overr
         errors.append(DesignError(ErrorKind.WRONG_TYPE, path, f"columns[{index}] must be an object."))
         return None
     before = len(errors)
-    fields = _Fields(raw, path, errors, _label(None, index))
+    fields = Fields(raw, path, errors, _label(None, index))
     source_name = fields.text("source_name", required=True)
     if source_name is not None:
         fields.label, fields.column = _label(source_name, index), source_name
@@ -425,7 +446,7 @@ def parse_approval(body: object) -> Approval:
     if not isinstance(body, dict):
         raise InvalidDesign([DesignError(ErrorKind.WRONG_TYPE, (), "The body must be a JSON object.")])
     errors: list[DesignError] = []
-    fields = _Fields(body, (), errors)
+    fields = Fields(body, (), errors)
     approved_by = fields.text("approved_by")
     raw_columns = fields.items("columns")
     overrides = [_parse_override(raw, index, errors) for index, raw in enumerate(raw_columns or ())]

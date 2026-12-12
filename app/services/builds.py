@@ -43,7 +43,7 @@ from app.api.schemas import BuildStarted, JobOut
 from app.config import Settings
 from app.db import builds, datasets, jobs, versions
 from app.db.jobs import Claim
-from app.domain.design import is_dataset_name
+from app.domain.design import is_dataset_name, json_integer
 
 logger = logging.getLogger("schoolsync.builds")
 
@@ -81,12 +81,11 @@ def _version_from(body: bytes) -> int:
     elif "version" not in payload or payload["version"] is None:
         problem = ("body.version", "is required")
     else:
-        version = payload["version"]
-        whole = isinstance(version, int) or (isinstance(version, float) and version.is_integer())
-        if isinstance(version, bool) or not whole:
+        version = json_integer(payload["version"])
+        if version is None:
             problem = ("body.version", "must be an integer")
         else:
-            return int(version)
+            return version
     path, message = problem
     raise Problem(
         422,
