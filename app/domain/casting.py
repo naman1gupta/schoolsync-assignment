@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from functools import cache
 from typing import Final, Literal, TypeAlias
 
 TRIM_CHARS: Final = " \t\n\r\f\v"
@@ -160,12 +161,20 @@ def real_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
+@cache
+def _positions(parts: tuple[DatePart, ...]) -> tuple[int, int, int]:
+    """Which regex group holds the year, the month and the day, for a format's parts. Worked out once per format:
+    date_fields runs for every date of every row."""
+    return parts.index("year"), parts.index("month"), parts.index("day")
+
+
 def date_fields(match: re.Match[str], parts: tuple[DatePart, ...]) -> tuple[int, int, int]:
     """(year, month, day) as written in a matched date. A month name counts as its number: Jan is 1."""
-    written = dict(zip(parts, match.groups(), strict=True))
-    month = written["month"]
-    month_number = int(month) if month.isdigit() else MONTHS.index(ascii_lower(month)) + 1
-    return int(written["year"]), month_number, int(written["day"])
+    groups = match.groups()
+    year, month, day = _positions(parts)
+    written_month = groups[month]
+    month_number = int(written_month) if written_month.isdigit() else MONTHS.index(ascii_lower(written_month)) + 1
+    return int(groups[year]), month_number, int(groups[day])
 
 
 def swapped_is_real(match: re.Match[str], parts: tuple[DatePart, ...]) -> bool:
