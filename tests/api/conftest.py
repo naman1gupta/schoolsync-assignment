@@ -54,14 +54,16 @@ def api_db() -> str:
     return url
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="package")
 def app(api_db: str) -> FastAPI:
     return create_app(Settings(_env_file=None, database_url=api_db, log_level="INFO", job_poll_s=0.02))
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="package")
 def client(app: FastAPI) -> Iterator[TestClient]:
-    with ContractClient(app) as test_client:  # runs the lifespan: schema check, then the pool
+    """The app with its lifespan running: schema check, pool and build worker. Package-scoped, so the worker stops
+    when tests/api ends: left running, it would claim the jobs that tests/db queue and run by hand."""
+    with ContractClient(app) as test_client:
         yield test_client
 
 

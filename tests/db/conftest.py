@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 
 import psycopg
@@ -15,6 +16,11 @@ from tests.db.building import Service
 
 @pytest.fixture(scope="session")
 def db_url() -> str:
+    """TEST_DATABASE_URL, once nothing else in this process runs builds on it. These tests queue jobs and run them by
+    hand (tests/db/building.py); an app's build worker left running would claim them first."""
+    workers = sorted(t.name for t in threading.enumerate() if t.name.startswith("build-worker"))
+    if workers:
+        pytest.fail(f"a build worker is still running ({', '.join(workers)}): stop its app before the db tests")
     try:
         return testdb.get_test_database_url()
     except testdb.NotATestDatabaseError as exc:
