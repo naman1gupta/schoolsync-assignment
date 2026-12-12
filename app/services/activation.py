@@ -97,6 +97,7 @@ def activate(pool: ConnectionPool, tenant: str, dataset: str, version: int, sett
             return ActiveVersion(dataset=dataset, active_version=active)
         if active is None and seen is not None and seen != target.version:
             _pin(pool, tenant, target, seen, deadline, settings)
+            _in_time(deadline)
             continue  # now an ordinary activation, against the pinned version
         candidate = _fresh_build(pool, tenant, target, deadline, settings)
         compared = _compare(pool, tenant, target, active, candidate)
@@ -107,6 +108,13 @@ def activate(pool: ConnectionPool, tenant: str, dataset: str, version: int, sett
             )
             return ActiveVersion(dataset=dataset, active_version=target.version)
         logger.info("activation saw a change under the lock; checking again", extra={"fields": {"dataset": dataset}})
+        _in_time(deadline)
+
+
+def _in_time(deadline: float) -> None:
+    """Before another round: every round may find something changed again, so the deadline bounds the rounds too."""
+    if time.monotonic() >= deadline:
+        raise _timeout("The dataset kept changing while it was checked (other activations or builds).", None)
 
 
 def _fresh_build(

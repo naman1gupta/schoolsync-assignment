@@ -487,6 +487,33 @@ def test_an_activation_between_the_check_and_the_switch_is_checked_against(
     assert stack(service) == [v1, v3]
 
 
+def test_an_activation_that_keeps_finding_changes_stops_at_its_deadline(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If every switch finds something changed (other activations and builds without end), activate must still answer
+    by ACTIVATION_TIMEOUT_S, with the 503 that asks for a retry, instead of looping forever."""
+    service.add_rows(DS, raw())
+    _, v2 = live_then(service, [ROLL, marks("integer")], [ROLL, marks("decimal")])
+    monkeypatch.setattr(activation, "_switch", lambda *_args: False)
+    outcome: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            activate(service, v2, activation_timeout_s=0.3)
+        except BaseException as error:
+            outcome.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive(), "activate never gave up"
+    (error,) = outcome
+    assert isinstance(error, Problem)
+    assert (error.status, error.code) == (503, "activation_timeout")
+    assert "kept changing" in error.detail
+
+
 @pytest.fixture
 def three_versions(service: Service) -> tuple[Service, list[int]]:
     service.add_rows(DS, raw())
