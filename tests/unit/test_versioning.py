@@ -188,7 +188,7 @@ def test_a_removed_required_column_is_named() -> None:
     change = diff(V1, (ROLL, NAME, MARKS))
 
     assert change.reasons == ("it removes DOB, which could not be empty",)
-    assert change.summary == "Removes DOB. A person must approve: it removes DOB, which could not be empty."
+    assert change.summary == "Removes DOB."  # what changes; why a person must approve is in `reasons`
 
 
 def test_removing_an_id_column_names_the_old_and_new_id() -> None:
@@ -201,7 +201,7 @@ def test_removing_an_id_column_names_the_old_and_new_id() -> None:
         "the change is not one of the kinds that can be approved without a person (other)",
         "the ID changes from Roll_No + DOB to Roll_No",
     )
-    assert change.summary.startswith("Changes DOB: part_of_id from true to false. A person must approve: ")
+    assert change.summary == "Changes DOB: part_of_id from true to false."
 
 
 def test_a_renamed_id_column_keeps_the_id() -> None:
@@ -213,15 +213,15 @@ def test_a_renamed_id_column_keeps_the_id() -> None:
 def test_a_summary_lists_each_field_that_changed() -> None:
     change = diff(V1, (ROLL, NAME, replace(MARKS, type=TEXT, empty_values=(), can_be_empty=False), DOB))
 
-    assert change.summary.startswith(
-        'Changes Marks: type from integer to text; can_be_empty from true to false; empty_values from ["AB"] to []. '
+    assert change.summary == (
+        'Changes Marks: type from integer to text; can_be_empty from true to false; empty_values from ["AB"] to [].'
     )
 
 
 def test_a_summary_names_added_and_removed_columns() -> None:
     change = diff(V1, (ROLL, NAME, DOB, HOUSE, replace(HOUSE, source_name="Club", meaning=Meaning.OTHER)))
 
-    assert change.summary.startswith("Adds House, Club. Removes Marks. A person must approve: ")
+    assert change.summary == "Adds House, Club. Removes Marks."
 
 
 def test_an_id_with_no_columns_is_shown_as_such() -> None:

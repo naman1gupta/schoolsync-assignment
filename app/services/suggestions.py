@@ -34,7 +34,7 @@ from app.db import check_failures, datasets, raw_records, suggestions, versions
 from app.db.raw_records import StreamStats
 from app.domain.checks import CheckResult, Failure, run_checks
 from app.domain.cursors import FailuresCursor, InvalidCursor, decode_failures_cursor, encode_cursor
-from app.domain.decisions import Decision, approval_blockers, decide
+from app.domain.decisions import Decision, approval_blockers, approved_changes, decide, review_reasons
 from app.domain.design import Column, InvalidDesign, apply_overrides, parse_approval, parse_suggestion, storable
 from app.domain.versioning import Change, design_hash, diff
 
@@ -104,10 +104,12 @@ def _save_version(
     columns: Sequence[Column],
     suggestion_id: uuid.UUID,
     approved_by: str | None,
+    changes: str,
 ) -> int:
     """Save `columns` as the dataset's next version and return its number; or, when the design is identical to the
     latest version, return that version's number and save nothing (brief rule 8). The caller holds the dataset lock,
-    and `latest` and `change` were worked out under it."""
+    and `latest` and `change` were worked out under it. `changes` is the version's sentence on what changed: the
+    change's summary, plus who approved it and what they accepted when a person did."""
     if change.change_type is None:
         if latest is None:  # diff() calls only a design with an earlier version identical
             raise RuntimeError("an identical design needs a latest version")
@@ -121,7 +123,7 @@ def _save_version(
         change_type=change.change_type.value,
         columns=columns,
         design_hash=design_hash(columns),
-        changes=change.summary,
+        changes=changes,
         suggestion_id=suggestion_id,
         approved_by=approved_by,
     )
@@ -153,6 +155,7 @@ def create(pool: ConnectionPool, tenant: str, body: bytes) -> SuggestionResult:
         latest = versions.latest(conn, tenant, dataset_id)
         change = diff(latest.columns if latest else None, suggestion.columns)
         decision = decide(run.results, change)
+        reasons = review_reasons(run.results, change)
         change_type = None if change.change_type is None else change.change_type.value
         suggestion_id = suggestions.insert(
             conn,
@@ -162,11 +165,14 @@ def create(pool: ConnectionPool, tenant: str, body: bytes) -> SuggestionResult:
             columns=suggestion.columns,
             checks=checks,
             change_type=change_type,
+            review_reasons=reasons,
         )
         check_failures.copy_failures(conn, tenant, suggestion_id, 1, run.failures)
         version = None
         if decision is Decision.APPROVED:
-            version = _save_version(conn, tenant, dataset_id, latest, change, suggestion.columns, suggestion_id, None)
+            version = _save_version(
+                conn, tenant, dataset_id, latest, change, suggestion.columns, suggestion_id, None, change.summary
+            )
             suggestions.set_version(conn, tenant, suggestion_id, version)
     save_ms = round((time.perf_counter() - started) * 1000, 1)
 
@@ -179,6 +185,7 @@ def create(pool: ConnectionPool, tenant: str, body: bytes) -> SuggestionResult:
                 "decision": decision.value,
                 "change_type": change_type,
                 "version": version,
+                "review_reasons": list(reasons),
                 "rows": run.rows,
                 "failures": len(run.failures),
                 "fetch_ms": run.fetch_ms,
@@ -348,7 +355,11 @@ def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) 
         datasets.lock(conn, current.dataset_id)
         latest = versions.latest(conn, tenant, current.dataset_id)
         change = diff(latest.columns if latest else None, columns)
-        version = _save_version(conn, tenant, current.dataset_id, latest, change, columns, sid, approval.approved_by)
+        accepted = review_reasons(run.results, change)  # the data checks pass, so what remains is the person's call
+        changes = approved_changes(change, accepted, approval.approved_by)
+        version = _save_version(
+            conn, tenant, current.dataset_id, latest, change, columns, sid, approval.approved_by, changes
+        )
         change_type = None if change.change_type is None else change.change_type.value
         next_run = current.run + 1
         suggestions.mark_approved(
@@ -361,6 +372,7 @@ def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) 
             change_type=change_type,
             version=version,
             approved_by=approval.approved_by,
+            accepted=accepted,
         )
         check_failures.copy_failures(conn, tenant, sid, next_run, run.failures)
 
@@ -374,6 +386,7 @@ def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) 
                 "change_type": change_type,
                 "run": next_run,
                 "approved_by": approval.approved_by,
+                "accepted": list(accepted),
             }
         },
     )

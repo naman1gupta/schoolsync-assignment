@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -95,6 +96,38 @@ def test_removing_a_required_column_needs_a_person(client: TestClient, make_data
     assert not [c for c in result["checks"] if not c["passed"]]
     done = approve(client, result["suggestion_id"]).json()
     assert (done["decision"], done["version"], done["change_type"]) == ("approved", 2, "column_removed")
+
+
+def test_why_a_person_was_needed_is_stored_logged_and_shown_once_approved(
+    client: TestClient, make_dataset: Callable[..., str], api_db: str, logs: Callable[[], list[dict[str, Any]]]
+) -> None:
+    """The result keeps the contract's six keys; the reasons go to the suggestion row, the log line, and, once a
+    person approves, the version's `changes`."""
+    dataset = make_dataset([{"Code": f"S{n}", "Marks": f"0{n}"} for n in range(1, 4)])
+    suggest(client, dataset, [CODE, col("Marks", "marks", "text")])
+    reasons = [
+        "leading_zeros on Marks: 3 of 3 values have a leading zero that a number would drop",
+        "the change is not one of the kinds that can be approved without a person (other)",
+    ]
+
+    result = suggest(client, dataset, [CODE, col("Marks", "marks", "integer")])
+
+    assert result.keys() == {"suggestion_id", "dataset", "decision", "version", "change_type", "checks"}
+    checked = [line for line in logs() if line["message"] == "suggestion checked"]
+    assert checked[-1]["review_reasons"] == reasons
+    with psycopg.connect(api_db) as conn:
+        stored = conn.execute(
+            "SELECT review_reasons FROM suggestions WHERE suggestion_id = %s", (result["suggestion_id"],)
+        ).fetchone()
+    assert stored == (reasons,)
+
+    assert approve(client, result["suggestion_id"]).status_code == 200
+
+    assert detail(client, dataset, 2)["changes"] == (
+        "Changes Marks: type from text to integer. Approved by tests, accepting: " + "; ".join(reasons) + "."
+    )
+    approved = [line for line in logs() if line["message"] == "suggestion approved"]
+    assert approved[-1]["accepted"] == reasons
 
 
 def test_renaming_an_id_column_keeps_the_id(client: TestClient, make_dataset: Callable[..., str]) -> None:

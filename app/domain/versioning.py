@@ -33,7 +33,8 @@ class Change:
     """How a design differs from the latest version.
 
     `change_type` is None when the design is identical, and then nothing is saved (brief rule 8). `reasons` says why a
-    person must approve, and is empty when `needs_person` is false. `summary` is one line a person can read.
+    person must approve, and is empty when `needs_person` is false. `summary` is one line saying what changes; the
+    reasons are kept apart, so a version saved by a person's approval can say what that person accepted.
     """
 
     change_type: ChangeType | None
@@ -172,6 +173,4 @@ def diff(previous: Sequence[Column] | None, new: Sequence[Column]) -> Change:
     reasons += [f"it removes {name}, which could not be empty" for name in removed if not before[name].can_be_empty]
     if set(old_ids) != set(new_ids):
         reasons.append(f"the ID changes from {_id_label(old_ids)} to {_id_label(new_ids)}")
-    if reasons:
-        parts.append(f"A person must approve: {'; '.join(reasons)}.")
     return Change(change_type, bool(reasons), tuple(reasons), " ".join(parts))

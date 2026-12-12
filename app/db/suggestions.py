@@ -3,6 +3,8 @@ tenant and filters on it.
 
 `checks` is stored exactly as the API shows it (a list of openapi.yaml CheckResult objects), so a GET returns what the
 POST returned. `run` is the latest check run: 1 when suggested, 2 once a person's approval succeeds (migration 0003).
+`review_reasons` is internal: why that run's result was not approved by itself, or, after an approval, what the person
+accepted (migration 0004).
 """
 
 from __future__ import annotations
@@ -77,17 +79,28 @@ def insert(
     columns: Sequence[Column],
     checks: list[dict[str, Any]],
     change_type: str | None,
+    review_reasons: Sequence[str],
 ) -> uuid.UUID:
     """Record a new suggestion as run 1. Its version is set afterwards by set_version, once that version exists."""
     design = Jsonb([column_json(column) for column in columns])
     row = conn.execute(
         """
         INSERT INTO suggestions (tenant_id, dataset_id, decision, suggested_columns, columns, result, change_type,
-                                 run, approved_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, 1, CASE WHEN %s = 'approved' THEN now() END)
+                                 review_reasons, run, approved_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 1, CASE WHEN %s = 'approved' THEN now() END)
         RETURNING suggestion_id
         """,
-        (tenant_id, dataset_id, decision, design, design, Jsonb(checks), change_type, decision),
+        (
+            tenant_id,
+            dataset_id,
+            decision,
+            design,
+            design,
+            Jsonb(checks),
+            change_type,
+            Jsonb(list(review_reasons)),
+            decision,
+        ),
     ).fetchone()
     if row is None:  # INSERT ... RETURNING returns the row it inserted, or raises
         raise RuntimeError("INSERT INTO suggestions returned no row")
@@ -114,13 +127,15 @@ def mark_approved(
     change_type: str | None,
     version: int,
     approved_by: str | None,
+    accepted: Sequence[str],
 ) -> None:
-    """A person's approval succeeded: the merged design, the new run's result, and the version it saved."""
+    """A person's approval succeeded: the merged design, the new run's result, what the person accepted, and the
+    version it saved."""
     conn.execute(
         """
         UPDATE suggestions
            SET decision = 'approved', columns = %s, result = %s, change_type = %s, version = %s, run = %s,
-               approved_by = %s, approved_at = now(), updated_at = now()
+               review_reasons = %s, approved_by = %s, approved_at = now(), updated_at = now()
          WHERE tenant_id = %s AND suggestion_id = %s
         """,
         (
@@ -129,6 +144,7 @@ def mark_approved(
             change_type,
             version,
             run,
+            Jsonb(list(accepted)),
             approved_by,
             tenant_id,
             suggestion_id,
