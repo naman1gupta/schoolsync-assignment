@@ -22,7 +22,7 @@ to it (appendix).
 | Sunrise exam_marks, Exam_Date: date_ambiguous | fails | **8,640 of 8,640** ambiguous (max day 11) | Q4 |
 | Sunrise exam_marks, Score: not_empty | failed = 95 | **95** (`""`, key present) | Q8 |
 | Sunrise classes, Std as integer: type_cast | fails ("LKG") | **2 of 14** fail (`LKG`, `UKG`) = 0.143 | Q8 |
-| Join GV exam_marks → students on student_id | right_unique false, double_counts true, unsafe | right_unique **false**, double_counts **true** (the 10 marks of roll 000417 each hit both of its students rows), match 1.0 | Q9 |
+| Join GV exam_marks → students on student_id | right_unique false, double_counts true, unsafe | right_unique **false**, double_counts **true** (the 10 marks of roll 000417 each hit both rows of that one student in students), match 1.0 | Q9 |
 | Join Sunrise exam_marks → students | many_to_one, match 1.0, safe | left_unique false, right_unique **true**, match **1.0**, no double count | Q9 |
 | Term 2 GV exam_marks, Marks integer → decimal | type_widened, approved | **0 of 29,792** non-empty values fail; no leading zeros; 0 ID repeats | T2 |
 | Term 2 GV students + House | column_added | **0** ID repeats over 2,051 rows; House only in the 50 new rows | T3 |

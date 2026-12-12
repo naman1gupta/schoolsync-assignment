@@ -74,8 +74,10 @@ the ambiguity check stays meaningful.
 
 ## 4. Composite join keys (proposal)
 
-**Today.** A join side has one `column`. Green Valley students are unique only on Roll_No + Section, so a join from
-exam marks to students on `student_id` alone can only answer `unsafe`.
+**Today.** A join side has one `column`. Some tables are keyed by two columns together: a per-exam table (one row
+per subject and exam, with its date and maximum marks) can be joined to `exam_marks` only on `subject` + `exam`. On
+either column alone every value repeats on the right, so the check can only answer `unsafe`, though the pair matches
+each mark to exactly one exam.
 
 **Proposal.** Accept `columns: [meaning, ...]` on each side: the same length on both sides, with the same types
 pair by pair. An empty part never matches.
@@ -133,7 +135,7 @@ approver accepted into the version's `changes` (A35).
 ```
 "review_reasons": [
   "leading_zeros on Roll_No: 2,001 of 2,001 values have a leading zero that a number would drop",
-  "the ID changes from Roll_No to Roll_No + Section"
+  "the ID changes from Admission No + Att_Date to Admission No"
 ]
 ```
 It is an addition, so existing clients are unaffected, but a client comparing whole bodies would see it: that is why

@@ -107,7 +107,7 @@ SID=$(echo "$RESULT" | jq -r .suggestion_id)
 {"check":"id_unique","column":null,"checked":2001,"failed":1,"first":{"source_file":"gv_students_2026.xlsx","source_row":418}}
 ```
 
-**2. Approve it with the fixes:** Roll_No as text, and Section in the ID.
+**2. Approve it with the public kit's fixes:** Roll_No as text, and Section in the ID.
 
 ```bash
 SV=$(curl -s -X POST "$API/suggestions/$SID/approve" -H "$KEY" -H "$JSON" -d '{"approved_by": "you", "columns": [
@@ -289,7 +289,7 @@ From [`docs/demo-output.md`](docs/demo-output.md), which `make demo` regenerates
 | Term 2, GV exam_marks | Marks integer to decimal | type_widened, approved |
 | Term 2, Sunrise students | drops the required DOB | column_removed, needs_review |
 | Term 2, Sunrise attendance | drops Att_Date from the ID | ID change, needs_review; `id_unique` fails |
-| Joins | GV exam_marks to students | unsafe (roll 000417 twice); Sunrise: many_to_one, safe |
+| Joins | GV exam_marks to students | unsafe (roll 000417 entered twice); Sunrise: many_to_one, safe |
 
 ## Performance
 
