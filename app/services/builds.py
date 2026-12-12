@@ -170,11 +170,11 @@ def _swap(
                 datasets.lock(conn, claim.dataset_id)
                 if not jobs.hold(conn, claim):
                     raise ClaimLost
-                live_seq = builds.live_build_seq(conn, claim.tenant_id, claim.dataset_id, claim.version)
-                if live_seq is not None and live_seq > claim.seq:
+                live = builds.live_build(conn, claim.tenant_id, claim.dataset_id, claim.version)
+                if live is not None and live[0] > claim.seq:
                     raise Superseded(
-                        "A newer build of this version finished first, so this one was discarded and the newer one "
-                        "stays live."
+                        f"Superseded: job {live[1]} of this version finished first and is live, so readers already "
+                        "see current data; this build's tables were discarded."
                     )
                 builds.swap(conn, staging, built)
                 timings["swap_tries"] = attempt

@@ -50,8 +50,8 @@ def test_a_build_answers_202_at_once_and_its_job_succeeds(client: TestClient, bu
     [
         pytest.param({}, "body.version", id="no version"),
         pytest.param({"version": None}, "body.version", id="null"),
-        pytest.param({"version": "1"}, "body.version", id="a string"),
-        pytest.param({"version": 1.5}, "body.version", id="a fraction"),
+        pytest.param({"version": "3"}, "body.version", id="a string"),
+        pytest.param({"version": 3.5}, "body.version", id="a fraction"),
         pytest.param({"version": True}, "body.version", id="a boolean"),
         pytest.param([1], "body", id="not an object"),
     ],

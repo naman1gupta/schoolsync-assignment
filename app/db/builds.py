@@ -20,6 +20,7 @@ The steps:
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -266,16 +267,16 @@ def rejected_rows(conn: psycopg.Connection) -> int:
 # -- the swap ---------------------------------------------------------------------------------------------------
 
 
-def live_build_seq(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int) -> int | None:
-    """The seq of the job whose build of this version is live, or None if the version was never built."""
+def live_build(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int) -> tuple[int, uuid.UUID] | None:
+    """The seq and job_id of the job whose build of this version is live, or None if the version was never built."""
     row = conn.execute(
         """
-        SELECT j.seq FROM clean_tables c JOIN jobs j ON j.job_id = c.job_id
+        SELECT j.seq, j.job_id FROM clean_tables c JOIN jobs j ON j.job_id = c.job_id
          WHERE c.tenant_id = %s AND c.dataset_id = %s AND c.version = %s
         """,
         (tenant_id, dataset_id, version),
     ).fetchone()
-    return None if row is None else int(row[0])
+    return None if row is None else (int(row[0]), row[1])
 
 
 @dataclass(frozen=True)

@@ -113,3 +113,15 @@ approver accepted into the version's `changes` (A35).
 ```
 It is an addition, so existing clients are unaffected, but a client comparing whole bodies would see it: that is why
 it is a contract change to agree on, not something to serve unasked.
+
+## 11. A `superseded` job status (proposal)
+
+**Today.** `Job.status` is one of `queued`, `running`, `succeeded`, `failed`. When an older build of a version
+reaches its swap after a newer build of the same version is live, it must not replace it (A37). We report it as
+`failed`, with the error "Superseded: job <id> of this version finished first and is live, so readers already see
+current data; this build's tables were discarded."
+
+**Proposal.** Add `superseded` to the status enum. Nothing went wrong: the data a reader sees is current. `failed`
+invites a retry that would only queue another build of the same data, and a client that alerts on `failed` would
+page someone for nothing. With its own status, the counts could also be kept, since the build did finish. Clients
+that switch on the status would need to handle a fifth value, so it is a contract change to agree on.

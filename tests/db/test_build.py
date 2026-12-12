@@ -337,7 +337,8 @@ def test_an_older_build_never_replaces_a_newer_one(service: Service) -> None:
     builds.run_build(service.conn, stale, service.settings)
 
     assert service.job(older)["error"] == (
-        "A newer build of this version finished first, so this one was discarded and the newer one stays live."
+        f"Superseded: job {newer} of this version finished first and is live, so readers already see current data;"
+        " this build's tables were discarded."
     )
     live = service.conn.execute("SELECT job_id::text FROM clean_tables WHERE version = %s", (version,)).fetchone()
     assert live == (newer,)

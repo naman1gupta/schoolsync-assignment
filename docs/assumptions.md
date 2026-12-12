@@ -514,9 +514,10 @@ tracks which tests exist.
     and the claim skips a version that already has a running build. Builds of other versions and datasets run side
     by side, up to `BUILD_WORKERS`.
   - Jobs are claimed in the order they were asked for (`jobs.seq`). When a build is about to swap its tables in, it
-    checks which job built the live tables. If that job was asked for later, this build fails with "A newer build of
-    this version finished first, so this one was discarded and the newer one stays live." So the live tables never
-    go back to an older request.
+    checks which job built the live tables. If that job was asked for later, this build is `failed` with "Superseded:
+    job <id> of this version finished first and is live, so readers already see current data; this build's tables
+    were discarded." So the live tables never go back to an older request. `failed` is the closest status the
+    contract has; `docs/api-notes.md` section 11 proposes a `superseded` status.
   - Each build reads the raw rows as they are when it runs (A40).
 - **Why.** Two builds of one version differ only if the raw rows changed in between, and then the later request is
   the one that reflects them. Running them one at a time stops two large builds competing for the same tables. The
@@ -536,17 +537,19 @@ tracks which tests exist.
     tables and changes nothing.
   - Staging tables are named per job and attempt (`_b{seq}_{attempt}`), so two attempts never share a table. A
     sweep, at start-up and after every job, drops staging tables whose attempt is no longer running.
-  - A job whose worker vanished on its third attempt (`JOB_MAX_ATTEMPTS`) is failed with a sentence saying so, and
+  - A job whose worker crashed on its third attempt (`JOB_MAX_ATTEMPTS`) is failed with a sentence saying so, and
     its tables are dropped.
-  - A graceful stop gives running builds 10 s in all. It then cancels their statements and puts the jobs back in
-    the queue. A queued job is always claimed again, but the interrupted attempt still counts towards the limit for
-    later crashes.
+  - A graceful stop does not use up an attempt. A stop gives running builds 10 s in all, then cancels their
+    statements and puts the jobs back in the queue. The claim stays counted in `attempts`, the fencing token, which
+    only grows, and `jobs.stops` takes it back off the crash count: a job is given up when `attempts - stops`
+    reaches the limit (migration 0006).
 - **Why.** A build that keeps killing its worker must stop being retried, and three tries tell a crash loop from
   bad luck. A deploy (a graceful stop) is not the build's fault, so it never fails a job by itself.
 - **Pinned by.** `tests/db/test_worker.py::test_a_stale_job_is_reclaimed_and_finishes`,
   `::test_a_job_interrupted_too_often_is_given_up_and_its_tables_dropped`,
   `::test_the_sweep_drops_orphans_and_keeps_running_attempts`, `::test_the_heartbeat_keeps_a_long_build_alive`,
-  `::test_stopping_requeues_a_build_that_does_not_finish_in_time`,
+  `::test_stopping_requeues_a_build_that_does_not_finish_in_time`, `::test_graceful_stops_never_use_up_attempts`
+  (three stops, then a crash, and the job still succeeds), `::test_only_crashes_count_towards_the_limit`,
   `tests/db/test_build.py::test_a_worker_that_lost_its_claim_changes_nothing`.
 
 ### A39. What a job shows, and how a build fails
