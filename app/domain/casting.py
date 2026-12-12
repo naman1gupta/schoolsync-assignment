@@ -1,8 +1,9 @@
 """Casting raw text into typed values (openapi.yaml "Converting values"; assumption A7).
 
 RULES is the one rule table. Each entry is a type (and, for a date, a format) with a regex string and a converter. The
-checks apply it here, in Python. The build will generate its SQL from the same regex strings (Phase 5), so the two
-cannot drift apart; tests/unit/test_casting.py pins what every rule accepts and rejects.
+checks apply it here, in Python. The build's SQL is generated from the same regex strings and limits
+(app/db/sqlcast.py), so the two cannot drift apart; tests/unit/test_casting.py pins what every rule accepts and
+rejects, and tests/db/test_sqlcast.py proves Python and SQL agree.
 
 The regex strings use only syntax that means the same in Python's `re` and PostgreSQL's ARE: `^` and `$`, bracket
 expressions of literal characters such as `[0-9]`, literal characters, groups, `?`, `+`, `{n}` and `|`. Never `\\d` or
@@ -88,11 +89,14 @@ def is_empty(raw: str | None, empty_values: Collection[str] = ()) -> bool:
     return non_empty(raw, empty_values) is None
 
 
-_ASCII_LOWER: Final = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+ASCII_UPPERCASE: Final = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ASCII_LOWERCASE: Final = "abcdefghijklmnopqrstuvwxyz"
+_ASCII_LOWER: Final = str.maketrans(ASCII_UPPERCASE, ASCII_LOWERCASE)
 
 
 def ascii_lower(text: str) -> str:
-    """Lowercase A to Z and nothing else, unlike str.lower() (see the module docstring)."""
+    """Lowercase A to Z and nothing else, unlike str.lower() (see the module docstring). SQL does the same with
+    translate(text, ASCII_UPPERCASE, ASCII_LOWERCASE), never lower(), whose result depends on the collation."""
     return text.translate(_ASCII_LOWER)
 
 
