@@ -88,9 +88,7 @@ def _version_from(body: bytes) -> int:
             return version
     path, message = problem
     raise Problem(
-        422,
         "invalid_request",
-        "Invalid request",
         'Send {"version": <integer>}, the version to build.',
         extra={"errors": [{"path": path, "message": message}]},
     )

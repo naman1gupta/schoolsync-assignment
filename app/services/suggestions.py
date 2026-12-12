@@ -261,9 +261,7 @@ def failures(
     sid = _suggestion_id(suggestion_id)
     if column is not None and not storable(column):
         raise Problem(
-            422,
             "invalid_request",
-            "Invalid request",
             "column must not contain NUL (U+0000) or an unpaired surrogate. Send a source column name.",
             extra={"errors": [{"path": "query.column", "message": "not a storable string"}]},
         )
@@ -312,9 +310,7 @@ def failures(
 
 def _already_approved(version: int | None) -> Problem:
     return Problem(
-        409,
         "already_approved",
-        "Suggestion already approved",
         f"This suggestion is already approved and saved as version {version}. "
         "To change the design, send a new suggestion.",
     )
@@ -349,9 +345,7 @@ def approve(pool: ConnectionPool, tenant: str, suggestion_id: str, body: bytes) 
             raise _already_approved(current.version)
         if (current.decision, current.run) != (record.decision, record.run):
             raise Problem(
-                409,
                 "suggestion_changed",
-                "Suggestion changed",
                 "The suggestion changed while its checks ran again. Read it again, then approve it again.",
             )
         datasets.lock(conn, current.dataset_id)
@@ -444,9 +438,7 @@ def _blocked(
         }
     )
     return Problem(
-        409,
         "approval_blocked",
-        "Data checks still fail",
         f"These data checks must pass before the suggestion can be approved: {', '.join(failing)}. "
         "Change the overrides (or fix the data), then approve again. Nothing was saved.",
         extra={"result": result.model_dump(mode="json")},

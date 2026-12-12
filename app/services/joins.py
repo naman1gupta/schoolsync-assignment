@@ -87,13 +87,7 @@ def _resolve(conn: psycopg.Connection, tenant: str, name: str, side: JoinSide) -
 
 
 def _invalid_join(errors: list[dict[str, str]]) -> Problem:
-    return Problem(
-        422,
-        "invalid_join",
-        "Invalid join",
-        " ".join(error["message"] for error in errors),
-        extra={"errors": errors},
-    )
+    return Problem("invalid_join", " ".join(error["message"] for error in errors), extra={"errors": errors})
 
 
 def _check_columns(sides: tuple[_Side, _Side]) -> tuple[Column, Column] | None:
@@ -142,9 +136,7 @@ def _not_built(tenant: str, side: _Side) -> Problem:
     else:
         what = f"{side.name}: version {side.version} of dataset {dataset!r} has no completed build yet."
         build = f'POST /v1/tenants/{tenant}/datasets/{dataset}/builds {{"version": {side.version}}}'
-    return Problem(
-        409, "not_built", "Not built", f"{what} Build it with {build}, wait for the job to succeed, then check again."
-    )
+    return Problem("not_built", f"{what} Build it with {build}, wait for the job to succeed, then check again.")
 
 
 def _table(side: _Side) -> sql.Composable:

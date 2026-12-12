@@ -20,18 +20,11 @@ MAX_BODY_BYTES: Final = 1024 * 1024
 
 
 def _too_large() -> Problem:
-    return Problem(
-        413,
-        "body_too_large",
-        "Request body too large",
-        f"The body may be at most {MAX_BODY_BYTES} bytes. Send a smaller body.",
-    )
+    return Problem("body_too_large", f"The body may be at most {MAX_BODY_BYTES} bytes. Send a smaller body.")
 
 
 def invalid_json(detail: str) -> Problem:
-    return Problem(
-        422, "invalid_request", "Invalid request", detail, extra={"errors": [{"path": "body", "message": detail}]}
-    )
+    return Problem("invalid_request", detail, extra={"errors": [{"path": "body", "message": detail}]})
 
 
 async def raw_body(request: Request) -> bytes:

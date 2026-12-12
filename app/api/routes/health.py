@@ -22,10 +22,5 @@ def healthz(pool: Pool) -> Health:
             conn.execute("SELECT 1")
     except psycopg.Error as exc:
         logger.warning("health check failed: %s", type(exc).__name__)
-        raise Problem(
-            503,
-            "database_unavailable",
-            "Database unavailable",
-            "The service can't reach its database. Try again shortly.",
-        ) from exc
+        raise Problem("database_unavailable") from exc
     return Health(status="ok")

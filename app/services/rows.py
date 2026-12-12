@@ -52,9 +52,7 @@ def not_built(tenant: str, dataset: str, version: int | None) -> Problem:
     what = f"Version {version} of dataset {dataset!r} has" if version is not None else f"Dataset {dataset!r} has"
     which = version if version is not None else "<version>"
     return Problem(
-        409,
         "not_built",
-        "Not built",
         f"{what} no completed build yet. Build it with POST /v1/tenants/{tenant}/datasets/{dataset}/builds "
         f'{{"version": {which}}}, wait for the job to succeed, then read again.',
     )

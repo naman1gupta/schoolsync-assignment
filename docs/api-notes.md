@@ -157,3 +157,33 @@ different types would still be a 422. It turns a 422 into a 200 for some request
 agree on first. Until then, a client can widen the integer column (a `type_widened` version needs no person) and join
 the two decimal columns.
 
+## 14. Problem codes (served)
+
+Every error is `application/problem+json` with `type` = `https://schoolsync.dev/problems/<code>`. One registry,
+`app/api/problem_codes.py`, gives each code its status and title (RFC 9457 asks that a type's title not change between
+occurrences). The `detail` is written at the raise site: what went wrong this time and what to do next; when the raise
+site has nothing more specific to say, it is the code's next step below. `tests/unit/test_problems.py` proves this
+table matches the registry, that every problem raised in `app/` uses a registered code, and that every code is used.
+
+| Code | Status | Title | Next step |
+|---|---|---|---|
+| `unauthorized` | 401 | Missing or unknown API key | Send your school group's API key in the X-Api-Key header. |
+| `not_found` | 404 | Not found | Nothing exists at this path. Check the path against the API reference. |
+| `method_not_allowed` | 405 | Method not allowed | Use one of the methods the Allow header lists. |
+| `already_approved` | 409 | Suggestion already approved | To change the design, send a new suggestion. |
+| `approval_blocked` | 409 | Data checks still fail | Change the overrides (or fix the data) so the data checks in result pass, then approve again. |
+| `not_built` | 409 | Not built | Build the version with POST .../builds, wait for the job to succeed, then try again. |
+| `suggestion_changed` | 409 | Suggestion changed | Read the suggestion again, then approve it again. |
+| `body_too_large` | 413 | Request body too large | Send a smaller body. |
+| `invalid_approval` | 422 | Invalid approval | Fix the fields listed in errors and approve again. |
+| `invalid_cursor` | 422 | Invalid cursor | Send the next_cursor of the previous page unchanged, or leave cursor out to start from the first page. |
+| `invalid_join` | 422 | Invalid join | Name a column with the same meaning and type on both sides, then check again. |
+| `invalid_request` | 422 | Invalid request | Fix the fields listed in errors and send the request again. |
+| `invalid_suggestion` | 422 | Invalid suggestion | Fix the fields listed in errors and send the suggestion again. |
+| `internal_error` | 500 | Internal server error | Something went wrong on our side. Try again; if it keeps failing, report the request_id. |
+| `database_unavailable` | 503 | Database unavailable | The service can't reach its database. Try again shortly. |
+| `http_error` | as raised | Request failed | The framework refused the request before it reached the service. Check the request against the API reference. |
+
+`http_error` is a safety net: nothing in the service raises another framework `HTTPException`, but if FastAPI or
+Starlette ever does, the client gets a problem with the framework's status under this one code (never a code made up
+from the status phrase), and the framework's own detail is not echoed.

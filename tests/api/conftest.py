@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
+from app.api.problem_codes import PROBLEM_CODES
 from app.config import ROOT, Settings
 from app.logging import JsonFormatter
 from app.main import create_app
@@ -78,7 +79,7 @@ def problem(response: Any, status: int, code: str) -> dict[str, Any]:
     body: dict[str, Any] = response.json()
     assert body["type"] == f"https://schoolsync.dev/problems/{code}"
     assert body["status"] == status
-    assert body["title"]
+    assert body["title"] == PROBLEM_CODES[code].title
     assert body["detail"]
     assert body["request_id"] == response.headers["x-request-id"]
     return body
