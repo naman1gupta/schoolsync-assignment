@@ -75,3 +75,9 @@ outside `/v1/tenants`, so it reveals nothing about any tenant (assumption A27).
 
 The service accepts it when it is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`, and generates one otherwise. It is
 always echoed in the response (assumption A23).
+
+## 9. No generated OpenAPI document or docs pages (served)
+
+FastAPI would serve its own `/openapi.json`, `/docs` and `/redoc`, generated from the code. They are switched off
+(`app/main.py`): `openapi.yaml` is the contract, and a second, generated one that differs in small ways would
+mislead clients. Turning them on is one line if the team wants them for local exploration.

@@ -141,9 +141,10 @@ tracks which tests exist.
 - **Why.** FastAPI parses and validates a JSON body before any dependency runs. So a dependency can't stop a
   malformed body on another group's path from getting a 422 instead of a 404, and that 422 would answer a request
   that should never get past tenancy.
-- **Pinned by.** `tests/api/test_tenancy.py::test_malformed_json_on_another_tenants_path_is_404`,
+- **Pinned by.** `tests/api/test_tenancy.py::test_errors_come_in_the_order_401_then_404_then_422`,
+  `::test_malformed_json_on_another_tenants_path_is_404`,
   `::test_other_tenants_404_is_identical_to_an_unknown_tenants_404`, `::test_missing_key_is_401`,
-  `::test_unknown_key_is_401`.
+  `::test_unknown_or_empty_key_is_401`, `::test_a_tenant_route_without_the_middleware_fails_loudly`.
 
 ### A15. Order and content of `/rejected`
 - **Decision.**
@@ -219,21 +220,24 @@ tracks which tests exist.
   - Keys come from `TENANTS_FILE` (default `seed/tenants.json`), read once at start-up and held as sha256 digests.
   - A presented key is hashed and compared with `hmac.compare_digest` against every stored digest, with no early
     exit. Two keys may map to one tenant (key rotation).
-  - The middleware compares the path's tenant segment exactly as the router will see it: percent-decoded and
-    case-sensitive.
+  - The middleware compares the path's tenant segment exactly as the router will see it: percent-decoded,
+    case-sensitive, and without any `root_path` a proxy mounts the app under (the same rule as Starlette's router).
+  - An `X-Api-Key` header sent more than once counts as missing (401): which copy should count is ambiguous.
   - Every path under `/v1/tenants/` goes through it, including routes that don't exist. So another group's path
     can't be probed for which routes exist.
 - **Why.** The key file never sits in memory in the clear. Timing doesn't reveal which key nearly matched.
   Comparing the decoded segment means the tenant the middleware checked is the tenant the route receives.
-- **Pinned by.** `tests/unit/test_tenant_keys.py::test_every_stored_key_is_compared`,
-  `::test_an_empty_key_is_unknown`, `tests/api/test_tenancy.py::test_unknown_route_on_another_tenants_path_is_404`.
+- **Pinned by.** `tests/unit/test_tenant_keys.py::test_every_stored_key_is_compared_even_after_a_match`,
+  `::test_an_unknown_or_empty_key_finds_nothing`, `::test_route_path_is_the_path_the_router_matches`,
+  `tests/api/test_tenancy.py::test_unknown_route_on_another_tenants_path_is_404`, `::test_a_key_sent_twice_is_401`,
+  `::test_behind_a_root_path_tenancy_still_applies`.
 
 ### A22. Problem bodies
 - **Decision.**
   - Every error is `application/problem+json` with `type` (`https://schoolsync.dev/problems/<code>`), `title`,
     `status`, `detail` (what to do next) and `request_id`.
   - Validation 422s add `errors`, a list of `{path, message}`. `path` is dotted, starting at the request part:
-    `body.columns.0.type`, `query.limit`.
+    `body.columns.0.type`, `query.limit`. Neither repeats the client's input.
   - Approval 409s add `result`, as in the contract.
   - Framework 404 and 405 use the codes `not_found` and `method_not_allowed`.
   - Anything unexpected is a 500 `internal_error`, with no trace; the trace goes to the log.
@@ -241,7 +245,7 @@ tracks which tests exist.
   tells a client which field to fix.
 - **Pinned by.** `tests/unit/test_problems.py`, `tests/api/test_errors.py::test_unknown_route_is_problem_json_404`,
   `::test_wrong_method_is_problem_json_405`, `::test_validation_422_lists_field_paths`,
-  `::test_500_has_no_stack_trace`.
+  `::test_malformed_json_is_a_422_with_a_path`, `::test_500_has_no_stack_trace`.
 
 ### A23. Request IDs
 - **Decision.** An incoming `X-Request-ID` is used if it is 1 to 128 characters from `A-Z a-z 0-9 . _ : -`.
@@ -250,7 +254,7 @@ tracks which tests exist.
 - **Why.** The value is written to logs, and the length bound plus the narrow alphabet stop log injection and log
   bloat.
 - **Pinned by.** `tests/unit/test_request_id.py`, `tests/api/test_logging.py::test_x_request_id_is_echoed`,
-  `::test_an_unsafe_x_request_id_is_replaced`.
+  `::test_an_unsafe_x_request_id_is_replaced`, `::test_a_request_id_is_generated_when_none_is_sent`.
 
 ### A24. Settings: the environment wins over `.env`
 - **Decision.**
@@ -288,7 +292,9 @@ tracks which tests exist.
 - **Why.** An API on an old schema fails later in confusing ways. A health check that skips the database would
   report healthy while every request fails.
 - **Pinned by.** `tests/db/test_startup.py::test_refuses_to_start_on_an_unmigrated_database`,
-  `tests/api/test_health.py::test_healthz_needs_no_key_and_checks_the_database`.
+  `::test_names_both_revisions_when_the_database_is_behind`, `::test_python_m_app_stops_with_one_clear_line`,
+  `::test_the_app_itself_refuses_too`, `tests/api/test_health.py::test_healthz_needs_no_key_and_checks_the_database`,
+  `::test_healthz_is_503_when_the_database_is_down`.
 
 ### A28. When a dataset exists for the versions list
 - **Decision.** `GET .../datasets/{dataset}/versions` is a 404 only when the tenant has neither raw rows nor saved
@@ -297,4 +303,5 @@ tracks which tests exist.
 - **Why.** `openapi.yaml` says a dataset exists when it has raw rows. Versions saved before the raw rows were
   deleted are still history worth listing.
 - **Pinned by.** `tests/api/test_versions.py::test_unknown_dataset_is_404`,
-  `::test_a_dataset_with_raw_rows_but_no_versions_lists_nothing`.
+  `::test_a_dataset_with_raw_rows_but_no_versions_lists_nothing`, `::test_list_is_oldest_first_and_kept_without_raw_rows`,
+  `::test_a_hostile_dataset_name_is_only_a_value`.
