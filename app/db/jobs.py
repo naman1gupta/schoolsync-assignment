@@ -109,6 +109,21 @@ def get(conn: psycopg.Connection, tenant_id: str, job_id: uuid.UUID) -> Job | No
     return None if row is None else Job(*row)
 
 
+def pending(conn: psycopg.Connection, tenant_id: str, dataset_id: int, version: int) -> uuid.UUID | None:
+    """The newest queued or running build of this version, if any: activation waits for it rather than queue another
+    (a retried activation finds the build its first attempt started)."""
+    row = conn.execute(
+        """
+        SELECT job_id FROM jobs
+         WHERE tenant_id = %s AND dataset_id = %s AND version = %s AND status IN ('queued', 'running')
+         ORDER BY seq DESC
+         LIMIT 1
+        """,
+        (tenant_id, dataset_id, version),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 def _claim(row: tuple[Any, ...] | None) -> Claim | None:
     if row is None:
         return None

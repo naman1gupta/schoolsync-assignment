@@ -45,11 +45,8 @@ EXTRA_ROUTES = {
     ("GET", "/docs"),  # section 9
     ("GET", "/v1/tenants/{tenant}/suggestions/{suggestion_id}/failures"),  # section 2
 }
-# Contract operations later phases add. Delete each line as its route lands; the test then holds the app to it.
-NOT_YET_BUILT = {
-    ("POST", "/v1/tenants/{tenant}/datasets/{dataset}/versions/{version}/activate"),
-    ("POST", "/v1/tenants/{tenant}/datasets/{dataset}/versions/{version}/rollback"),
-}
+# Contract operations later phases add. Every route has landed: the test holds the app to the whole contract.
+NOT_YET_BUILT: set[tuple[str, str]] = set()
 
 
 def declared_operations() -> set[tuple[str, str]]:

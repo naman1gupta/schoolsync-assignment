@@ -174,6 +174,11 @@ table matches the registry, that every problem raised in `app/` uses a registere
 | `approval_blocked` | 409 | Data checks still fail | Change the overrides (or fix the data) so the data checks in result pass, then approve again. |
 | `not_built` | 409 | Not built | Build the version with POST .../builds, wait for the job to succeed, then try again. |
 | `suggestion_changed` | 409 | Suggestion changed | Read the suggestion again, then approve it again. |
+| `activation_changes_totals` | 409 | Activation would change totals | Keep the active version, or check the column's meaning and type in the new version; totals lists the changes. |
+| `activation_loses_rows` | 409 | Activation would lose rows | Keep the active version, or change the new version so the rows in rows load; then activate again. |
+| `build_failed` | 409 | Build failed | Read the job's error, fix its cause, then activate again: it starts a new build. |
+| `not_active` | 409 | Version is not active | Only the active version can be rolled back. Roll back the version that is active. |
+| `nothing_to_roll_back` | 409 | Nothing to roll back to | This is the first version activated: activate another version instead. |
 | `body_too_large` | 413 | Request body too large | Send a smaller body. |
 | `invalid_approval` | 422 | Invalid approval | Fix the fields listed in errors and approve again. |
 | `invalid_cursor` | 422 | Invalid cursor | Send the next_cursor of the previous page unchanged, or leave cursor out to start from the first page. |
@@ -181,6 +186,7 @@ table matches the registry, that every problem raised in `app/` uses a registere
 | `invalid_request` | 422 | Invalid request | Fix the fields listed in errors and send the request again. |
 | `invalid_suggestion` | 422 | Invalid suggestion | Fix the fields listed in errors and send the suggestion again. |
 | `internal_error` | 500 | Internal server error | Something went wrong on our side. Try again; if it keeps failing, report the request_id. |
+| `activation_timeout` | 503 | Activation still building | Send the same request again after Retry-After seconds: the build keeps running, and a retry switches once it is done. |
 | `database_unavailable` | 503 | Database unavailable | The service can't reach its database. Try again shortly. |
 | `http_error` | as raised | Request failed | The framework refused the request before it reached the service. Check the request against the API reference. |
 

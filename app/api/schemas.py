@@ -101,6 +101,13 @@ class FailuresPage(BaseModel):
     next_cursor: str | None
 
 
+class ActiveVersion(BaseModel):
+    """POST .../activate and .../rollback (bonus): exactly the contract's two keys."""
+
+    dataset: str
+    active_version: int
+
+
 class BuildStarted(BaseModel):
     """POST .../builds: 202 at once; the job runs in the background."""
 

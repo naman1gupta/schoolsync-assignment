@@ -30,11 +30,6 @@ from tests.api.conftest import GV, SR, add_rows, approve, build, col, key_header
 from tests.routes import served_routes
 
 T = "/v1/tenants/{tenant}"
-BONUS_ROUTES = {
-    ("POST", T + "/datasets/{dataset}/versions/{version}/activate"),
-    ("POST", T + "/datasets/{dataset}/versions/{version}/rollback"),
-}
-"""Phase 8 adds these. When one appears in the app, test_every_route_has_a_case fails until it has a case in CASES."""
 
 ROWS = 2000
 
@@ -212,6 +207,26 @@ def version_case(mine: Owned, owner: Owned) -> list[Pair]:
     ]
 
 
+def activation_case(action: str) -> Callable[[Owned, Owned], list[Pair]]:
+    """Activate or roll back the owner's real version. The owner's own request is a 200 (activate) or a 409 (rollback,
+    with nothing below), never a 404; the other group's is the 404 of a version nobody has."""
+
+    def case(mine: Owned, owner: Owned) -> list[Pair]:
+        nobody = unknown_name()
+        return [
+            (
+                Probe("POST", f"/datasets/{owner.only}/versions/1/{action}", owner.only),
+                Probe("POST", f"/datasets/{nobody}/versions/1/{action}", nobody),
+            ),
+            (  # a name both have: version 1 is the owner's
+                Probe("POST", f"/datasets/{owner.shared}/versions/1/{action}", owner.shared),
+                Probe("POST", f"/datasets/{mine.rows_only}/versions/1/{action}", mine.rows_only),
+            ),
+        ]
+
+    return case
+
+
 def builds_case(mine: Owned, owner: Owned) -> list[Pair]:
     nobody = unknown_name()
     body = {"version": 1}
@@ -315,6 +330,8 @@ CASES: dict[tuple[str, str], Callable[[Owned, Owned], list[Pair]]] = {
     ("GET", T + "/suggestions/{suggestion_id}/failures"): suggestion_case("/failures"),
     ("GET", T + "/datasets/{dataset}/versions"): versions_case,
     ("GET", T + "/datasets/{dataset}/versions/{version}"): version_case,
+    ("POST", T + "/datasets/{dataset}/versions/{version}/activate"): activation_case("activate"),
+    ("POST", T + "/datasets/{dataset}/versions/{version}/rollback"): activation_case("rollback"),
     ("POST", T + "/datasets/{dataset}/builds"): builds_case,
     ("GET", T + "/datasets/{dataset}/rows"): rows_case,
     ("GET", T + "/datasets/{dataset}/rejected"): rejected_case,
@@ -349,7 +366,6 @@ def test_every_route_has_a_case(app: FastAPI) -> None:
 
     assert routes - CASES.keys() == set(), "a /v1 route has no isolation case: add one to CASES"
     assert CASES.keys() - routes == set(), "a case names a route the app doesn't have"
-    assert routes & BONUS_ROUTES == set(), "a bonus route exists now: write its case and take it out of BONUS_ROUTES"
 
 
 @pytest.mark.parametrize("route", sorted(CASES), ids=[f"{method} {path[len(T) :]}" for method, path in sorted(CASES)])

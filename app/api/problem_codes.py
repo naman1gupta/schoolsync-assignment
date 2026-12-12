@@ -66,6 +66,36 @@ _CODES = (
         "Read the suggestion again, then approve it again.",
     ),
     ProblemCode(
+        "activation_changes_totals",
+        409,
+        "Activation would change totals",
+        "Keep the active version, or check the column's meaning and type in the new version; totals lists the changes.",
+    ),
+    ProblemCode(
+        "activation_loses_rows",
+        409,
+        "Activation would lose rows",
+        "Keep the active version, or change the new version so the rows in rows load; then activate again.",
+    ),
+    ProblemCode(
+        "build_failed",
+        409,
+        "Build failed",
+        "Read the job's error, fix its cause, then activate again: it starts a new build.",
+    ),
+    ProblemCode(
+        "not_active",
+        409,
+        "Version is not active",
+        "Only the active version can be rolled back. Roll back the version that is active.",
+    ),
+    ProblemCode(
+        "nothing_to_roll_back",
+        409,
+        "Nothing to roll back to",
+        "This is the first version activated: activate another version instead.",
+    ),
+    ProblemCode(
         "body_too_large",
         413,
         "Request body too large",
@@ -106,6 +136,13 @@ _CODES = (
         500,
         "Internal server error",
         "Something went wrong on our side. Try again; if it keeps failing, report the request_id.",
+    ),
+    ProblemCode(
+        "activation_timeout",
+        503,
+        "Activation still building",
+        "Send the same request again after Retry-After seconds: the build keeps running, and a retry switches once it "
+        "is done.",
     ),
     ProblemCode(
         "database_unavailable",

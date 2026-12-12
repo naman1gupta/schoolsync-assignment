@@ -12,6 +12,7 @@ from fastapi import Depends, Request
 from psycopg_pool import ConnectionPool
 
 from app.api.tenancy import STATE_KEY, TenantContext
+from app.config import Settings
 
 
 class TenancyNotResolvedError(RuntimeError):
@@ -32,3 +33,11 @@ def connection_pool(request: Request) -> ConnectionPool:
 
 Tenant = Annotated[TenantContext, Depends(tenant_context)]
 Pool = Annotated[ConnectionPool, Depends(connection_pool)]
+
+
+def app_settings(request: Request) -> Settings:
+    settings: Settings = request.app.state.settings
+    return settings
+
+
+AppSettings = Annotated[Settings, Depends(app_settings)]
