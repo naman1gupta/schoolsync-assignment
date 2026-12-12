@@ -91,19 +91,29 @@ def test_downgrade_keeps_raw_records(migrated_db: str) -> None:
         assert raw_count(conn) == 1
 
 
+STREAM_INDEX = (
+    "CREATE INDEX raw_records_stream_idx ON public.raw_records USING btree "
+    '(tenant_id, dataset, source_file COLLATE "C", source_row, id)'
+)
+
+
 def test_raw_records_is_exactly_the_loaders_table(empty_db: str) -> None:
-    """Same columns, types, defaults and index, whether the loader or the migration created it."""
+    """Same columns, types, defaults and index, whether the loader or migration 0001 created it. Migration 0002 then
+    adds exactly one index, and nothing else."""
     testdb.load_seed(empty_db)
     with psycopg.connect(empty_db, autocommit=True) as conn:
         made_by_loader = raw_records_shape(conn)
 
     testdb.reset(empty_db)
-    testdb.migrate(empty_db)
+    testdb.migrate(empty_db, "0001")
     with psycopg.connect(empty_db, autocommit=True) as conn:
-        made_by_migration = raw_records_shape(conn)
+        assert raw_records_shape(conn) == made_by_loader
+        assert any("raw_records_tenant_dataset_idx" in index for index in made_by_loader[1])
 
-    assert made_by_migration == made_by_loader
-    assert any("raw_records_tenant_dataset_idx" in index for index in made_by_migration[1])
+        testdb.migrate(empty_db)
+        columns, indexes = raw_records_shape(conn)
+    assert columns == made_by_loader[0]
+    assert sorted(indexes) == sorted([*made_by_loader[1], STREAM_INDEX])
 
 
 def test_migrate_then_load_seed(empty_db: str) -> None:
