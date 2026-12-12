@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from typing import Final
 
@@ -49,7 +50,8 @@ class Worker:
         self.conninfo = conninfo or settings.database_url
         self.threads = threads if threads is not None else settings.build_workers
         self._run = run
-        self._stopping = threading.Event()
+        self._stopping = threading.Event()  # no new claims; set first by stop()
+        self._heartbeat_done = threading.Event()  # set last, once no build is running
         self._lock = threading.Lock()
         self._running: dict[int, tuple[Claim, psycopg.Connection]] = {}  # thread ident -> what it runs, and on what
         self._threads: list[threading.Thread] = []
@@ -68,14 +70,20 @@ class Worker:
         logger.info("worker started", extra={"fields": {"threads": self.threads}})
 
     def stop(self, grace_s: float = STOP_GRACE_S) -> None:
+        """Stop claiming; give running builds `grace_s` in all to finish; cancel the rest (their jobs are re-queued);
+        then stop the heartbeat, which kept the running builds alive until now."""
         self._stopping.set()
-        for thread in self._threads:
-            if thread.name != "build-heartbeat":
-                thread.join(grace_s)
+        builders = [thread for thread in self._threads if thread.name != "build-heartbeat"]
+        deadline = time.monotonic() + grace_s
+        for thread in builders:
+            thread.join(max(0.0, deadline - time.monotonic()))
         with self._lock:
             busy = list(self._running.values())
-        for _claim, conn in busy:  # still building after the grace period: cancel, and the job is re-queued
+        for _claim, conn in busy:
             conn.cancel_safe()
+        for thread in builders:
+            thread.join(grace_s)
+        self._heartbeat_done.set()
         for thread in self._threads:
             thread.join(grace_s)
         logger.info("worker stopped", extra={"fields": {"cancelled": len(busy)}})
@@ -140,16 +148,17 @@ class Worker:
 
     def _heartbeat_loop(self) -> None:
         conn: psycopg.Connection | None = None
-        while not self._stopping.wait(self.settings.job_heartbeat_s) or self.running():
+        while not self._heartbeat_done.wait(self.settings.job_heartbeat_s):
+            claims = self.running()
+            if not claims:
+                continue
             try:
                 if conn is None or conn.closed:
                     conn = self._connect("heartbeat")
-                jobs.heartbeat(conn, self.running())
+                jobs.heartbeat(conn, claims)
             except psycopg.Error:
                 logger.exception("heartbeat failed; retrying")
                 conn = None
-            if self._stopping.is_set() and not self.running():
-                break
         if conn is not None:
             conn.close()
 
