@@ -17,7 +17,8 @@ tracks which tests exist.
   (untrimmed; null when the key is missing or holds JSON null). For `id_not_empty` it is the ID's raw parts as a JSON
   array, and for `id_unique` the trimmed ID as a JSON array. `column_exists` and `id_present` fail for the dataset,
   not for a row, so they store nothing. `run_checks` hands each failure to a sink as soon as it finds it, so the
-  checks never hold the failures in memory.
+  checks never hold the failures in memory. `date_ambiguous` is the one exception: its values are stored only when
+  that check fails (A34).
 - **Why.** Brief rule 1 says to record every value that failed, either way. A `needs_review` suggestion may never be
   built, so recording only at build time would lose those values.
 - **Pinned by.** `tests/unit/test_checks.py::test_every_failing_value_goes_to_the_sink_as_received`,
@@ -403,10 +404,8 @@ tracks which tests exist.
     exact matches on the check name and the source column name.
   - Query parameters are validated before the suggestion is looked up, so a bad `limit` on an unknown suggestion
     is a 422. A suggestion id that isn't a UUID is the same 404 as an unknown one.
-  - `date_ambiguous` stores every value it counts as failed (ambiguous), even when the check passes because some
-    value settles the order. GV attendance stores 95,946 of them.
+  - `date_ambiguous` stores its values only when it fails (A34).
 - **Why.** Append-only runs make a cursor's pages consistent without locks: what it pages through never changes.
-  Storing every counted value follows decision 15 to the letter; see the open question in the phase summary.
 - **Pinned by.** `tests/api/test_failures.py::test_every_failing_value_in_order`, `::test_filters`,
   `::test_pages_join_up_to_the_whole_list`, `::test_paging_keeps_the_filter`, `::test_a_cursor_pins_its_check_run`,
   `::test_a_bad_request_is_422`, `::test_an_unknown_or_another_groups_suggestion_is_404`,
@@ -446,3 +445,39 @@ tracks which tests exist.
 - **Pinned by.** `tests/api/test_change_types.py::test_an_unknown_version_is_404`,
   `::test_a_version_that_is_not_a_number_is_422`, `::test_version_detail_is_the_saved_design_and_what_changed`,
   `tests/api/test_versions.py::test_a_hostile_dataset_name_is_only_a_value`.
+
+### A34. A stored failure is a problem in itself
+- **Decision.** `check_failures` (and so `/failures`) holds a value when that value is a problem on its own.
+  - A value failing `type_cast`, `leading_zeros`, `not_empty`, `id_not_empty` or `id_unique` is stored whether or
+    not its check passes. GV attendance's 125 unconvertible dates are stored although `type_cast` passes, because
+    the build will reject those rows.
+  - An ambiguous date is stored only when `date_ambiguous` fails. One date that reads only one way settles the
+    day/month order for the whole column, and then no ambiguous date is a problem.
+  - The check results don't change: `failed` still counts every ambiguous date, and `sample_rows` still lists the
+    first ten.
+  - `run_checks` holds the ambiguous values until a date settles the order (then drops them and keeps nothing
+    more) or until the last row, when it sends them if the check failed. So the only extra memory is a failing
+    column's ambiguous values, which are stored anyway.
+- **Why.** Decided on 2026-12-12. Storing every ambiguous date of a passing check listed 95,946 harmless values for
+  GV attendance and made them most of the cost of saving its suggestion.
+- **Pinned by.** `tests/unit/test_checks.py::test_a_failing_date_ambiguous_stores_every_ambiguous_value_after_the_last_row`,
+  `::test_a_passing_date_ambiguous_stores_nothing_but_keeps_its_counts`,
+  `::test_ambiguous_values_are_stored_exactly_when_the_check_fails` (Hypothesis),
+  `tests/api/test_failures.py::test_ambiguous_dates_are_listed_only_when_their_check_fails`.
+
+### A35. Why a person is needed: stored, logged and shown after approval, never a seventh key
+- **Decision.**
+  - `SuggestionResult` keeps exactly the contract's six keys.
+  - The reasons (each failing check with its numbers, in result order, then each reason the change needs a person)
+    are stored on the suggestion (`suggestions.review_reasons`, internal) and logged with the decision on the
+    `suggestion checked` line.
+  - When a person approves, the version's `changes` says what changes, who approved it and what they accepted, for
+    example "Removes DOB. Approved by ms.rao, accepting: it removes DOB, which could not be empty." What they
+    accepted is worked out from the approval's own check run, under the dataset lock, and is also logged on the
+    `suggestion approved` line.
+- **Why.** Decided on 2026-12-12: the contract is respected, and the improvement is proposed in writing
+  (`docs/api-notes.md` section 10).
+- **Pinned by.** `tests/unit/test_decisions.py::test_each_failing_check_says_where_and_how_much`,
+  `::test_there_are_reasons_exactly_when_the_decision_is_not_approved` (Hypothesis),
+  `::test_an_approved_version_says_who_accepted_what`,
+  `tests/api/test_change_types.py::test_why_a_person_was_needed_is_stored_logged_and_shown_once_approved`.

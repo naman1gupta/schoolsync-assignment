@@ -33,6 +33,10 @@ GET /v1/tenants/{tenant}/suggestions/{suggestion_id}/failures?check=&column=&lim
 - **Filters.** `check` (one of the check names) and `column` (a source column name, matched exactly).
 - **Paging.** `limit` from 1 to 1000 (default 100); `cursor` is opaque, as for `/rejected`.
 - **Errors.** 404 for an unknown suggestion or another group's. 422 for a bad filter, limit or cursor.
+- **What is listed.** A value that is a problem in itself (A34): every value failing `type_cast`, `leading_zeros`,
+  `not_empty`, `id_not_empty` or `id_unique`, even when its check passes (GV attendance lists its 125 bad dates,
+  which the build will reject). Ambiguous dates only when `date_ambiguous` fails: one date that reads only one way
+  settles the order for the column. The check results' counts are unaffected.
 - **Runs.** The failures are stored when the suggestion is checked (run 1). A successful approval re-checks and
   stores its failures as run 2, beside run 1: runs are append-only. The endpoint serves the latest run and says
   which in `run`; a cursor carries its run, so paging that began before an approval finishes on the run it began
@@ -91,3 +95,21 @@ always echoed in the response (assumption A23).
 - Neither needs a key; both sit outside `/v1`.
 - FastAPI's generated `/openapi.json` and `/redoc` stay off (`app/main.py`). A second contract, derived from the
   code, would differ from `openapi.yaml` in small ways and mislead clients.
+
+## 10. Say why a suggestion needs a person (proposal)
+
+**Today.** `SuggestionResult` has exactly six keys, so a `needs_review` answer says that a person is needed but not
+why. A client has to read the checks, and can't see the reasons that come from the change itself (a removed required
+column, a new ID). The service stores the reasons on the suggestion, logs them with the decision, and writes what the
+approver accepted into the version's `changes` (A35).
+
+**Proposal.** Add `review_reasons` to `SuggestionResult`: a list of sentences, empty when the decision is
+`approved`, for example
+```
+"review_reasons": [
+  "leading_zeros on Roll_No: 2,001 of 2,001 values have a leading zero that a number would drop",
+  "the ID changes from Roll_No to Roll_No + Section"
+]
+```
+It is an addition, so existing clients are unaffected, but a client comparing whole bodies would see it: that is why
+it is a contract change to agree on, not something to serve unasked.
