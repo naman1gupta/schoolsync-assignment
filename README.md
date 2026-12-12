@@ -81,6 +81,14 @@ curl -s -X POST http://localhost:8000/v1/tenants/green_valley/suggestions \
   -d @suggestions/term_1/green_valley_exam_marks.json
 ```
 
+## API reference
+
+The service serves the contract it implements; neither page needs an API key.
+
+- `GET /openapi.yaml` returns `openapi.yaml` byte for byte. It works offline.
+- `GET /docs` is Swagger UI reading `/openapi.yaml`. Its script and styles load in your browser from the jsDelivr
+  CDN, pinned at `swagger-ui-dist` 5.36.0, so it needs internet access.
+
 ## Public tests
 
 The public tests call your running service over HTTP. Some of them add small datasets of their own to `raw_records` (their names start with `zz_`), so point `DATABASE_URL` at the database your service uses.

@@ -16,6 +16,9 @@ from app.config import ROOT
 
 CONTRACT_PATH = ROOT / "openapi.yaml"
 CONTRACT_MEDIA_TYPE = "application/yaml"  # RFC 9512
+# An exact release, so /docs can't change under us when Swagger UI publishes a new one.
+SWAGGER_UI_VERSION = "5.36.0"
+SWAGGER_UI_CDN = f"https://cdn.jsdelivr.net/npm/swagger-ui-dist@{SWAGGER_UI_VERSION}"
 
 router = APIRouter()
 
@@ -35,12 +38,15 @@ def openapi_yaml() -> Response:
 def docs(request: Request) -> HTMLResponse:
     """Swagger UI reading /openapi.yaml.
 
-    Swagger UI's script and styles load from a CDN in the reader's browser; the service itself makes no outbound
-    request. The contract's URL keeps any root_path, so the page also works behind a proxy prefix.
+    Swagger UI's script and styles load from a CDN, at a pinned release, in the reader's browser: /docs needs
+    internet access, /openapi.yaml does not, and the service itself makes no outbound request. The contract's URL keeps
+    any root_path, so the page also works behind a proxy prefix.
     """
     root_path = request.scope.get("root_path", "")
     return get_swagger_ui_html(
         openapi_url=f"{root_path}/openapi.yaml",
         title="SchoolSync API",
+        swagger_js_url=f"{SWAGGER_UI_CDN}/swagger-ui-bundle.js",
+        swagger_css_url=f"{SWAGGER_UI_CDN}/swagger-ui.css",
         swagger_favicon_url="data:,",  # no third-party favicon
     )

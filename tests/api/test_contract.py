@@ -24,3 +24,4 @@ def test_docs_is_swagger_ui_reading_the_contract(client: TestClient) -> None:
     assert "SwaggerUIBundle" in response.text
     assert "'/openapi.yaml'" in response.text
     assert "/openapi.json" not in response.text
+    assert response.text.count("swagger-ui-dist@5.36.0/") == 2  # script and styles, both at the pinned release
