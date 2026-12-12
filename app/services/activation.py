@@ -225,7 +225,8 @@ def _changes_totals(target: _Target, active: int, changed: Sequence[Totals]) -> 
             f"the total of {column} stays {first.active_sum} over the {first.rows:,} rows both versions load, but "
             f"{students} would change"
         )
-    more = "" if len(changed) == 1 else f" ({len(changed) - 1} more column{'s' if len(changed) > 2 else ''} too)"
+    others = [t.meaning.value for t in changed[1:]]
+    more = f"; the totals of {', '.join(others)} would change too (see totals)" if others else ""
     logger.info(
         "activation refused: totals would change",
         extra={
@@ -240,7 +241,7 @@ def _changes_totals(target: _Target, active: int, changed: Sequence[Totals]) -> 
     return Problem(
         "activation_changes_totals",
         f"Activating version {target.version} would change what version {active} reports: {what}{more}. Keep version "
-        f"{active} active, or check {column}'s meaning and type in version {target.version}.",
+        f"{active} active, or check the meaning and type of {column} in version {target.version}.",
         extra={
             "active_version": active,
             "rows_compared": first.rows,

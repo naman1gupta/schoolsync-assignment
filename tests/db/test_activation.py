@@ -148,6 +148,8 @@ def test_refused_when_a_numeric_total_changes(service: Service) -> None:
     ]
     assert len(first["students"]) == 10
     assert f"the total of marks would change from {SUM_OF_MARKS} to {50 * ROWS}" in problem.detail
+    assert "the totals of max_marks would change too (see totals)" in problem.detail
+    assert "check the meaning and type of marks in version 2" in problem.detail
     assert active(service) == v1
 
 
