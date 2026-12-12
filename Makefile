@@ -7,7 +7,7 @@
 # .env through pydantic-settings; the seed loader runs through scripts/dotenv_run.py, which never overrides.
 
 .DEFAULT_GOAL := help
-.PHONY: help setup migrate seed run test test-cycle coverage lint bench demo
+.PHONY: help setup migrate reset-db seed run test test-cycle coverage lint bench demo
 
 VENV        := .venv
 PY          := $(VENV)/bin/python
@@ -45,6 +45,9 @@ setup:  ## create .venv with the first Python >= 3.11 (PYTHON, python3.13, 3.12,
 
 migrate:  ## bring the database at DATABASE_URL to the latest migration
 	$(PY) -m alembic upgrade head
+
+reset-db:  ## wipe everything the service owns in DATABASE_URL (versions, suggestions, jobs, clean tables); keep raw rows
+	$(PY) -m scripts.reset_db
 
 seed:  ## load raw rows into DATABASE_URL (term 1; SEED_TERM=2 loads term 2)
 	$(WITH_ENV) $(PY) seed/load_seed.py --term $(SEED_TERM)
