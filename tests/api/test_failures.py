@@ -136,3 +136,27 @@ def test_an_unknown_or_another_groups_suggestion_is_404(client: TestClient, sugg
     problem(page(client, "00000000-0000-0000-0000-000000000000"), 404, "not_found")
     problem(page(client, "not-a-uuid"), 404, "not_found")
     problem(page(client, suggestion, tenant=SR), 404, "not_found")
+
+
+DATE = col("Date", "date", "date", format="DD/MM/YYYY")
+
+
+@pytest.mark.parametrize(
+    ("dates", "stored"),
+    [
+        pytest.param(["06/07/2026", "13/07/2026", "31/02/2026"], ["31/02/2026"], id="the order is settled"),
+        pytest.param(
+            ["06/07/2026", "07/07/2026", "31/02/2026"], ["31/02/2026", "06/07/2026", "07/07/2026"], id="it isn't"
+        ),
+    ],
+)
+def test_ambiguous_dates_are_listed_only_when_their_check_fails(
+    client: TestClient, make_dataset: Callable[..., str], dates: list[str], stored: list[str]
+) -> None:
+    """A34: a bad date is listed whether type_cast passes or not; an ambiguous one only when date_ambiguous fails."""
+    rows = [{"Code": f"S{n}", "Date": day} for n, day in enumerate(dates, 1)]
+    result = suggest(client, make_dataset(rows), [col("Code", "student_id", pid=True), DATE])
+
+    listed = [item["value"] for body in every_page(client, str(result["suggestion_id"])) for item in body["items"]]
+
+    assert listed == stored

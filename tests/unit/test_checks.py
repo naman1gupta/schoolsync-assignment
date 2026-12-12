@@ -318,6 +318,47 @@ def test_month_first_formats_swap_the_other_way() -> None:
     assert [r.source_row for r in result.sample_rows] == [2]
 
 
+def test_a_failing_date_ambiguous_stores_every_ambiguous_value_after_the_last_row() -> None:
+    """A34: when nothing settles the order, every ambiguous date is a problem, and is stored."""
+    columns = [DD_MM, col("Marks", ColumnType.INTEGER)]
+    values = [{"Exam_Date": "06/07/2026", "Marks": "x"}, {"Exam_Date": "31/02/2026"}, {"Exam_Date": "07/07/2026"}]
+
+    results, failures = run(columns, rows(*values))
+
+    assert counts(results[(CN.DATE_AMBIGUOUS, "Exam_Date")]) == (False, 2, 2)
+    assert [(f.check, f.ref.source_row, f.value) for f in failures] == [
+        (CN.TYPE_CAST, 1, "x"),
+        (CN.TYPE_CAST, 2, "31/02/2026"),
+        (CN.DATE_AMBIGUOUS, 1, "06/07/2026"),  # held to the end, then sent in row order
+        (CN.DATE_AMBIGUOUS, 3, "07/07/2026"),
+    ]
+
+
+def test_a_passing_date_ambiguous_stores_nothing_but_keeps_its_counts() -> None:
+    """A34: one date that settles the order makes every ambiguous date harmless, before or after it. The 125
+    unconvertible dates of GV attendance are a different matter: type_cast stores them although it passes."""
+    values = [{"Exam_Date": "06/07/2026"}, {"Exam_Date": "13/07/2026"}, {"Exam_Date": "08/07/2026"}]
+
+    results, failures = run([DD_MM], rows(*values))
+
+    result = results[(CN.DATE_AMBIGUOUS, "Exam_Date")]
+    assert counts(result) == (True, 3, 2)
+    assert [r.source_row for r in result.sample_rows] == [1, 3]
+    assert [f for f in failures if f.check is CN.DATE_AMBIGUOUS] == []
+
+
+@given(st.lists(st.dates(), max_size=12))
+def test_ambiguous_values_are_stored_exactly_when_the_check_fails(days: list[date]) -> None:
+    values = [{"Exam_Date": f"{day.day:02d}/{day.month:02d}/{day.year:04d}"} for day in days]
+
+    results, failures = run([DD_MM], rows(*values))
+
+    stored = [f.ref.source_row for f in failures if f.check is CN.DATE_AMBIGUOUS]
+    result = results[(CN.DATE_AMBIGUOUS, "Exam_Date")]
+    assert result.failed == sum(day.day <= 12 for day in days)
+    assert stored == ([] if result.passed else list(range(1, len(days) + 1)))
+
+
 @given(st.dates())
 def test_a_value_is_ambiguous_exactly_when_its_day_is_at_most_12(day: date) -> None:
     value = f"{day.day:02d}/{day.month:02d}/{day.year:04d}"

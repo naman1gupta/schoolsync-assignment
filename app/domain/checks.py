@@ -8,6 +8,11 @@ Every failing value goes to the failure sink as soon as it is found (A1), so the
 check_failures with COPY instead of holding it. Memory therefore stays bounded however many rows there are: counters,
 and at most SAMPLE_SIZE rows per check. The one exception is the set of IDs seen so far (see _IdChecks).
 
+date_ambiguous is the one check whose values are stored only when the check fails (A34): a value is stored when it is
+a problem in itself, and one ambiguous date is a problem only when nothing in the data settles the day/month order.
+So it holds its ambiguous values until a date settles the order, then drops them and holds nothing more, or until the
+rows end with the check failing, and then sends them all. Its counts are the same either way.
+
 How each check decides is in PASSES; what each one counts is in _ColumnChecks.observe and _IdChecks.observe.
 """
 
@@ -177,6 +182,35 @@ class _Tally:
         return CheckResult(self.check, self.column, passed, self.checked, self.failed, tuple(self.samples))
 
 
+class _HeldTally(_Tally):
+    """date_ambiguous's tally: it counts like any other, but keeps its failures back from the sink (A34).
+
+    settle() says a checked value was not ambiguous, so the check can no longer fail: the held failures are dropped,
+    and later ones are counted without being kept. release() sends what is held if the check failed."""
+
+    __slots__ = ("held",)
+
+    def __init__(self, check: CheckName, column: str | None, index: int, sink: FailureSink) -> None:
+        super().__init__(check, column, index, sink)
+        self.held: list[Failure] | None = []
+
+    def fail(self, ref: RowRef, value: str | None) -> None:
+        self.failed += 1
+        if len(self.samples) < SAMPLE_SIZE:
+            self.samples.append(ref)
+        if self.held is not None:
+            self.held.append(Failure(self.index, self.check, self.column, ref, value))
+
+    def settle(self) -> None:
+        self.held = None
+
+    def release(self) -> None:
+        if self.held is not None and not self.result().passed:
+            for failure in self.held:
+                self.sink(failure)
+        self.held = None
+
+
 class _Tallies:
     """Creates the tallies in result order, numbering them: the number is a failure's check_index."""
 
@@ -186,6 +220,11 @@ class _Tallies:
 
     def new(self, check: CheckName, column: str | None) -> _Tally:
         tally = _Tally(check, column, len(self.all), self.sink)
+        self.all.append(tally)
+        return tally
+
+    def new_held(self, check: CheckName, column: str | None) -> _HeldTally:
+        tally = _HeldTally(check, column, len(self.all), self.sink)
         self.all.append(tally)
         return tally
 
@@ -208,7 +247,7 @@ class _ColumnChecks:
         numeric = column.type in (ColumnType.INTEGER, ColumnType.DECIMAL)
         self.leading_zeros = tallies.new(CheckName.LEADING_ZEROS, name) if numeric else None
         swappable = column.type is ColumnType.DATE and column.format in SWAPPABLE_FORMATS
-        self.date_ambiguous = tallies.new(CheckName.DATE_AMBIGUOUS, name) if swappable else None
+        self.date_ambiguous = tallies.new_held(CheckName.DATE_AMBIGUOUS, name) if swappable else None
         self.not_empty = None if column.can_be_empty else tallies.new(CheckName.NOT_EMPTY, name)
 
     def observe(self, ref: RowRef, values: Mapping[str, str | None]) -> str | None:
@@ -231,6 +270,8 @@ class _ColumnChecks:
                 self.date_ambiguous.checked += 1
                 if swapped_is_real(match, rule.parts):
                     self.date_ambiguous.fail(ref, raw)
+                else:  # this date settles the order: the check passes, so no ambiguous value is a problem (A34)
+                    self.date_ambiguous.settle()
         if self.leading_zeros is not None and LEADING_ZERO.match(trimmed):  # counts non-empty values (A4)
             self.leading_zeros.fail(ref, raw)
         return trimmed
@@ -244,6 +285,8 @@ class _ColumnChecks:
             self.leading_zeros.checked = self.non_empty
         if self.not_empty is not None:
             self.not_empty.checked = rows
+        if self.date_ambiguous is not None:
+            self.date_ambiguous.release()
 
 
 class _IdChecks:
@@ -286,8 +329,9 @@ def run_checks(columns: Sequence[Column], rows: Iterable[RawRow], failure_sink: 
 
     openapi.yaml: "Checks are listed in suggestion column order (column checks), then the table checks": per column
     [column_exists, type_cast, leading_zeros, date_ambiguous, not_empty], then id_present, id_not_empty, id_unique.
-    Each failing value goes to failure_sink as it is found. The rows must be sorted by (source_file, source_row,
-    raw_id); RowOrderError if they are not.
+    Each failing value goes to failure_sink as it is found, except date_ambiguous's: those go after the last row, and
+    only if that check failed (A34). The rows must be sorted by (source_file, source_row, raw_id); RowOrderError if
+    they are not.
     """
     tallies = _Tallies(failure_sink)
     column_checks = [_ColumnChecks(column, tallies) for column in columns]
