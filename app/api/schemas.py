@@ -136,3 +136,16 @@ class RejectedPage(BaseModel):
     version: int
     items: list[RejectedItem]
     next_cursor: str | None
+
+
+class JoinCheckOut(BaseModel):
+    """POST /joins/check: exactly the contract's eight keys. Evidence (example values) goes to the log only."""
+
+    left_rows: int
+    right_rows: int
+    left_unique: bool
+    right_unique: bool
+    match_rate: float
+    kind: Literal["one_to_one", "many_to_one", "one_to_many", "many_to_many"]
+    double_counts: bool
+    decision: Literal["safe", "unsafe"]

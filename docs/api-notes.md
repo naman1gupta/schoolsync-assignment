@@ -125,3 +125,22 @@ current data; this build's tables were discarded."
 invites a retry that would only queue another build of the same data, and a client that alerts on `failed` would
 page someone for nothing. With its own status, the counts could also be kept, since the build did finish. Clients
 that switch on the status would need to handle a fifth value, so it is a contract change to agree on.
+
+## 12. Examples in a join check (proposal)
+
+**Today.** A join check answers with exactly the contract's eight keys. When it says `double_counts: true` or a low
+`match_rate`, the client can't see which values cause it. The service logs them on the `join checked` line: up to 10
+right values that repeat and are matched (each one a double count), and up to 10 left values that match nothing (A41).
+For GV marks to students that is `["000417"]`, the roll number two students share.
+
+**Proposal.** Add an optional `examples` object to the join check's response:
+```
+"examples": {
+  "repeated_right_matched": ["000417"],
+  "unmatched_left": []
+}
+```
+Values are shown as text, at most 10 of each, in value order. It turns "unsafe" into something a person can fix in
+the source. It is an addition, but a client comparing whole bodies would see it, so it is a contract change to agree
+on first.
+

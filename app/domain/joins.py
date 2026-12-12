@@ -1,14 +1,63 @@
 """Whether two clean tables can be joined safely (openapi.yaml POST /joins/check).
 
-The database counts (Phase 6 does that in SQL); this module only judges the counts, so every rule is pinned by a unit
-test without a database.
+The database counts (app/db/clean.py join_counts, one SQL statement over per-value counts); this module reads the
+request body and judges the counts, so every rule is pinned by a unit test without a database.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
+
+from app.domain.design import DesignError, ErrorKind, Fields, InvalidDesign, Meaning
+
+
+@dataclass(frozen=True, slots=True)
+class JoinSide:
+    """openapi.yaml JoinSide. `version` None means "the same default as GET rows" (left out, or null: A41)."""
+
+    dataset: str
+    column: Meaning
+    version: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class JoinRequest:
+    left: JoinSide
+    right: JoinSide
+
+
+SIDES: Final = ("left", "right")
+
+
+def parse_join_request(body: object) -> JoinRequest:
+    """The body of POST /joins/check: {left, right}, each {dataset, column (a Meaning), version (optional integer)}.
+    Raises InvalidDesign listing every field that is missing or of the wrong type, by path (a 422). Whether the
+    dataset, version and column exist is the service's question, asked after this one."""
+    if not isinstance(body, Mapping):
+        whole = DesignError(ErrorKind.WRONG_TYPE, (), "The body must be a JSON object with left and right.")
+        raise InvalidDesign([whole])
+    errors: list[DesignError] = []
+    sides: list[JoinSide | None] = []
+    for name in SIDES:
+        raw = body.get(name)
+        if raw is None or not isinstance(raw, Mapping):
+            kind = ErrorKind.MISSING if name not in body else ErrorKind.WRONG_TYPE
+            errors.append(DesignError(kind, (name,), f"{name} is required and must be an object."))
+            sides.append(None)
+            continue
+        fields = Fields(raw, (name,), errors, name)
+        dataset = fields.text("dataset", required=True)
+        column = fields.choice("column", Meaning, ErrorKind.UNKNOWN_MEANING, required=True)
+        version = fields.integer("version")
+        sides.append(None if dataset is None or column is None else JoinSide(dataset, column, version))
+    left, right = sides
+    if errors or left is None or right is None:
+        raise InvalidDesign(errors)
+    return JoinRequest(left, right)
+
 
 SAFE_MATCHES: Final = (19, 20)
 """openapi.yaml: safe needs "match_rate is at least 0.95", which is 19/20, so it is compared in integers."""

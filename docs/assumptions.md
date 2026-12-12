@@ -589,3 +589,47 @@ tracks which tests exist.
 - **Why.** The spec says missing columns are just empty, and a build is meant to show the data as it is now.
 - **Pinned by.** `tests/db/test_build.py::test_building_again_replaces_and_reads_the_raw_rows_as_they_are_now`,
   `::test_the_fingerprint_is_what_the_build_read`, `::test_a_version_whose_columns_appear_in_no_raw_row_still_builds`.
+
+### A41. Join checks: what each field counts, the order of answers, and how it is counted
+- **Decision.**
+  - `left_rows` and `right_rows` count every row of that side's clean table, empty values included.
+  - A side is unique when no non-empty value is in more than one row. Empty values are never a repeat.
+  - `match_rate` = left rows with a non-empty value that match at least one right row, divided by left rows with a
+    non-empty value; 0.0 when there are none (A17).
+  - `double_counts`: some left row matches more than one right row. A repeated right value that no left row matches
+    makes `right_unique` false but double-counts nothing, so a `one_to_many` join can be `safe`.
+  - `decision` is `safe` exactly when `double_counts` is false and matched × 20 ≥ left values × 19, in integers, so
+    exactly 0.95 is safe.
+  - Values compare as their clean types: integers as numbers (`007` = `7`), decimals as numerics (`1.0` = `1.00`),
+    text exactly as loaded (trimmed, case kept), dates and booleans as such. Empty values (NULL) never match.
+  - Two columns of different types are a 422, integer against decimal included, as the contract says: comparing
+    them would need a cast the contract doesn't define.
+  - A side without a `version`, or with `version: null` (left out, as in every optional field), reads the same
+    default as `GET rows`. A version is a JSON Schema integer (A36). `JoinSide.dataset` has no pattern, so any
+    string is accepted and an odd name is just an unknown dataset (404).
+  - The order of answers: the body's shape (422 `invalid_request`), then an unknown dataset or version (404, left
+    side first), then a column that isn't in a side's version or two columns of different types (422
+    `invalid_join`, read from the saved designs, so no build is needed), then a side with no completed build (409
+    `not_built`, left first). A side with no version named and nothing built has no design to check, so it can
+    only be a 409. Every detail names the side, and the dataset, version and column it means.
+  - A self-join (the same dataset and version on both sides) is counted like any other.
+  - It is counted in one SQL statement from per-value counts: each side is grouped by value and only the two
+    aggregates are joined, never the rows, so the work stays linear in the two tables' rows (`docs/scaling.md`).
+  - One log line, `join checked`, carries the counts and, as evidence, up to 10 right values that repeat and are
+    matched and up to 10 left values that match nothing, in value order. The response keeps exactly the contract's
+    eight keys; `docs/api-notes.md` section 12 proposes an `examples` field.
+- **Why.** The contract words each field; these are the narrowest readings of those words, and the order puts the
+  answer that can never succeed (422) before the one that only needs a build (409).
+- **Pinned by.** `tests/unit/test_joins.py::test_kind_comes_from_the_two_uniqueness_flags`,
+  `::test_safe_needs_no_double_counting_and_a_match_rate_of_at_least_95_percent`,
+  `::test_a_version_is_an_optional_integer`, `::test_a_body_of_the_wrong_shape_is_refused_by_path`,
+  `tests/db/test_join_counts.py::test_integer_columns_count_as_the_definitions_say`,
+  `::test_text_columns_compare_exactly`, `::test_a_self_join_counts_one_table_against_itself` (Hypothesis, against
+  the definitions applied in Python), `::test_the_evidence_is_matched_repeats_and_unmatched_left_values_at_most_ten_each`,
+  `tests/api/test_joins.py::test_every_kind`, `::test_exactly_95_percent_is_safe_and_just_below_is_not`,
+  `::test_match_rate_is_zero_when_no_left_value_is_non_empty`, `::test_empty_values_never_match_but_are_rows`,
+  `::test_integers_match_as_numbers`, `::test_text_matches_exactly_after_trimming`,
+  `::test_a_matched_repeated_right_value_double_counts`,
+  `::test_an_unmatched_repeated_right_value_does_not_double_count`, `::test_explicit_versions_pin_each_side`,
+  `::test_a_self_join_works`, `::test_a_version_written_with_a_point_or_null_is_read_as_given`,
+  `::test_one_log_line_carries_the_counts_and_up_to_ten_examples`, `::test_the_order_is_shape_then_404_then_422_then_409`.
