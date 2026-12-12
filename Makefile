@@ -73,5 +73,5 @@ lint:  ## ruff (lint and format check) and mypy
 bench:  ## time a full build of GV attendance (250,000 rows)
 	$(PY) -m scripts.bench_build
 
-demo:  ## run every term 1 and term 2 suggestion against the running service and print the decisions
+demo:  ## every seed trap caught, term 1 then term 2, on a throwaway database (schoolsync_demo); writes docs/demo-output.md
 	$(PY) -m scripts.demo_suggestions

@@ -1,9 +1,9 @@
-"""The real term 1 seed for db tests: its suggestion files, the public kit's TERM1_FIXES, and approving and building
-a seed design through the services (the job runs in the test, tests/db/building.py)."""
+"""The real term 1 seed for db tests: its suggestion files, the public kit's TERM1_FIXES (read by the demo script,
+scripts/demo_suggestions.py), and approving and building a seed design through the services (the job runs in the
+test, tests/db/building.py)."""
 
 from __future__ import annotations
 
-import ast
 import json
 from typing import Any
 
@@ -11,20 +11,11 @@ from app.api.schemas import SuggestionResult
 from app.config import ROOT
 from app.db import clean, datasets
 from app.services import suggestions
+from scripts.demo_suggestions import term1_fixes
 from tests.db.building import Service
 
 SEED_DESIGNS = sorted(path.stem for path in (ROOT / "suggestions" / "term_1").glob("*.json"))
 TENANTS = ("green_valley", "sunrise")
-
-
-def term1_fixes() -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """TERM1_FIXES from tests/public/conftest.py, read rather than copied."""
-    tree = ast.parse((ROOT / "tests" / "public" / "conftest.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "TERM1_FIXES" for t in node.targets):
-            fixes: dict[tuple[str, str], list[dict[str, Any]]] = ast.literal_eval(node.value)
-            return fixes
-    raise AssertionError("TERM1_FIXES not found in tests/public/conftest.py")
 
 
 def seed_design(stem: str) -> tuple[str, dict[str, Any]]:
