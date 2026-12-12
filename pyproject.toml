@@ -1,0 +1,57 @@
+[project]
+name = "schoolsync"
+version = "0.1.0"
+description = "SchoolSync schema registry and clean-table service (Zenalyst take-home)"
+requires-python = ">=3.11"
+# Dependencies are pinned in requirements.txt and requirements-dev.txt; `make setup` installs them.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+# Given to us and not ours to change.
+extend-exclude = ["tests/public", "seed"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle, pyflakes
+    "I",            # import order
+    "B",            # bugbear
+    "UP",           # modern syntax for the target version
+    "S",            # bandit: S608 catches SQL built from strings
+    "SIM", "C4", "RUF", "N", "PT",
+    "T20",          # no print() in the service
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S603", "S607"]  # asserts, fixed test keys, running our own scripts
+"scripts/**" = ["T20", "S603", "S606", "S607"]        # command-line tools print and run other programs
+
+[tool.mypy]
+python_version = "3.11"
+files = ["app", "scripts", "tests/unit"]
+plugins = ["pydantic.mypy"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+check_untyped_defs = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+# The rules in app/domain are the heart of the service: strict there. `strict` itself can only be set
+# globally, so its flags are listed one by one.
+module = ["app.domain", "app.domain.*"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_calls = true
+disallow_untyped_decorators = true
+disallow_any_generics = true
+disallow_subclassing_any = true
+warn_return_any = true
+no_implicit_reexport = true
+extra_checks = true
+
+[tool.pytest.ini_options]
+# Our tests. tests/public runs separately, against a running service (scripts/run_public_tests.py).
+testpaths = ["tests/unit"]
+pythonpath = ["."]
+addopts = ["-ra", "--strict-markers", "--strict-config"]

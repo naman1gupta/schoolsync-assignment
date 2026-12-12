@@ -1,0 +1,20 @@
+# Everything to run, test and lint the service. Pinned the same way as requirements.txt.
+-r requirements.txt
+httpx==0.29.0
+hypothesis==6.173.2
+mypy==2.4.1
+pytest==9.2.0
+ruff==0.17.7
+
+# Pulled in by the packages above
+ast_serialize==0.13.1
+certifi==2026.11.20
+httpcore==1.0.9
+iniconfig==2.3.1
+librt==0.17.0
+mypy_extensions==1.2.0
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+Pygments==2.21.0
+sortedcontainers==2.4.0

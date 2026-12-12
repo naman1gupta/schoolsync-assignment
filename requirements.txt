@@ -1,0 +1,28 @@
+# Runtime dependencies. Every package is pinned, including what the direct ones pull in, so an install
+# today and an install next month run the same code. Checked to install from wheels on CPython 3.11 to 3.14
+# (macOS arm64 and Linux x86_64). `make setup` installs requirements-dev.txt, which includes this file.
+alembic==1.20.1
+fastapi==0.168.0
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+uvicorn==0.56.0
+
+# Pulled in by the packages above
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+h11==0.16.0
+idna==3.22
+Mako==1.4.3
+MarkupSafe==3.0.4
+opentelemetry-api==1.46.1
+psycopg-binary==3.3.10
+pydantic_core==2.50.5
+SQLAlchemy==2.1.10
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
